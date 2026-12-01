@@ -1045,6 +1045,10 @@ $('#btnFont').onclick = async () => {
     ? 'Deixa o fundo translúcido para ver o que está atrás (como o Terminator); o texto continua nítido. Na primeira vez o NetDeck pede para reiniciar. Precisa de um compositor ativo (a maioria das áreas de trabalho já tem).'
     : 'Deixa o fundo translúcido (efeito do Windows 11) e o texto nítido. Em versões mais antigas do Windows, a janela inteira fica translúcida, texto também. 100% = normal.');
   const revertOp = (c) => { applyOpacity(startOp); c(undefined); };
+  const diag = h('div', { class: 'muted', style: 'font-size:11px' }, '');
+  if (api.opacityState) api.opacityState().then((st) => {
+    diag.textContent = `Diagnóstico: Windows ${st.release} · Win11: ${st.win11 ? 'sim' : 'não'} · janela criada com efeito: ${st.createdTransparent ? 'sim' : 'não'} · salvo: ${st.saved || '—'}% · aplicado agora: ${Math.round(winAlpha * 100)}% · maximizar: ${st.maximizable ? 'ok' : 'bloqueado'}`;
+  }).catch(() => {});
   const rain = sel(Object.entries(RAIN_MODES), rainMode());
   const size = h('input', { type: 'number', min: '8', max: '40', step: '1' }); size.value = String(cur.size);
   const lh = h('input', { type: 'number', min: '1', max: '1.6', step: '0.05' }); lh.value = String(cur.lineHeight);
@@ -1064,7 +1068,7 @@ $('#btnFont').onclick = async () => {
     h('div', { class: 'grid2' }, field('Fonte', family), field('Outra fonte (opcional)', custom)),
     h('div', { class: 'grid2' }, field('Tamanho (8–40)', size), field('Altura da linha (1–1.6)', lh)),
     h('label', { class: 'check' }, mouse, 'Mouse: copiar ao selecionar e colar com o botão direito'),
-    h('label', { style: 'display:grid;gap:4px' }, h('span', {}, 'Transparência da janela ', opVal), op, opNote),
+    h('label', { style: 'display:grid;gap:4px' }, h('span', {}, 'Transparência da janela ', opVal), op, opNote, diag),
     field('Tema da interface', ui),
     field('Chuva de código (só no tema Matrix)', rain),
     field('Cores do texto e do fundo do terminal', theme),

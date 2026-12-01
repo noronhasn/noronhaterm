@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   clipRead: () => inv('clip:read'),
   setOpacity: (v) => inv('app:opacity', v),
   relaunch: () => inv('app:relaunch'),
+  opacityState: () => inv('app:opacityState'),
   neighborsScan: () => inv('neighbors:scan'),
   chrome: () => inv('app:chrome'),
   setTitleBar: (ui) => inv('app:titleBar', ui),

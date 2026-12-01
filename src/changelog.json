@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.4.39",
+    "date": "2026-12-01",
+    "itens": [
+      "Barra de título e efeito de transparência sempre escuros, combinando com o programa (antes ficavam esbranquiçados no tema claro do Windows)"
+    ]
+  },
+  {
+    "version": "0.4.38",
+    "date": "2026-12-01",
+    "itens": [
+      "Janela Aa: linha de diagnóstico da transparência (mostra se o efeito do Windows está ativo)"
+    ]
+  },
+  {
     "version": "0.4.37",
     "date": "2026-12-01",
     "itens": [

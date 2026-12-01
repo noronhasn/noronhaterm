@@ -4,7 +4,7 @@ for (const st of [process.stdout, process.stderr]) { try { st.on('error', () => 
 process.on('uncaughtException', (e) => {
   try { require('fs').appendFileSync(require('path').join(require('os').tmpdir(), 'netdeck-erro.log'), `${new Date().toISOString()} ${e && e.stack || e}\n`); } catch { /* ignora */ }
 });
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -48,6 +48,7 @@ let winTransparent = false;
 const win11 = () => process.platform === 'win32' && Number((os.release().split('.')[2]) || 0) >= 22621;
 
 function createWindow() {
+  nativeTheme.themeSource = 'dark'; // barra de título e acrílico escuros, combinando com o programa (no tema claro do Windows ficavam esbranquiçados)
   const wantTr = Number(readWinPref().opacity) < 100;
   winTransparent = wantTr && (process.platform === 'linux' || (process.platform === 'win32' && win11()));
   // sem o menu padrão do Electron: nele Ctrl+R recarrega a janela e derrubaria todas as conexões abertas
@@ -181,6 +182,10 @@ function registerIpc() {
     if (win && !win.isDestroyed()) { try { win.setOpacity(n); } catch { return { supported: false }; } }
     return { supported: true, mode: 'native' };
   });
+  ipcMain.handle('app:opacityState', () => ({
+    platform: process.platform, release: os.release(), win11: win11(), createdTransparent: winTransparent,
+    saved: Number(readWinPref().opacity) || null, maximizable: !!(win && !win.isDestroyed() && win.isMaximizable()), resizable: !!(win && !win.isDestroyed() && win.isResizable()),
+  }));
   ipcMain.handle('app:relaunch', () => { if (store) { store.vault.lock(); store = null; } app.relaunch(); app.exit(0); });
   ipcMain.handle('neighbors:scan', () => require('./mndp').discover());
   // barra de título colorida (Windows): a cor acompanha o tema
