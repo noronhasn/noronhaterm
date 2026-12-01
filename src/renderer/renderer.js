@@ -1043,7 +1043,7 @@ $('#btnFont').onclick = async () => {
   const isLinux2 = /Linux/i.test(navigator.userAgent || '') && !/Android/i.test(navigator.userAgent || '');
   const opNote = h('div', { class: 'muted' }, isLinux2
     ? 'Deixa o fundo translúcido para ver o que está atrás (como o Terminator); o texto continua nítido. Na primeira vez o NetDeck pede para reiniciar. Precisa de um compositor ativo (a maioria das áreas de trabalho já tem).'
-    : 'Deixa a janela translúcida para ver o que está atrás. 100% = normal.');
+    : 'Deixa o fundo translúcido (efeito do Windows 11) e o texto nítido. Em versões mais antigas do Windows, a janela inteira fica translúcida, texto também. 100% = normal.');
   const revertOp = (c) => { applyOpacity(startOp); c(undefined); };
   const rain = sel(Object.entries(RAIN_MODES), rainMode());
   const size = h('input', { type: 'number', min: '8', max: '40', step: '1' }); size.value = String(cur.size);

@@ -204,3 +204,4 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 :root.translucent { --bg: color-mix(in srgb, #14161b calc(var(--winA, 1) * 100%), transparent); --panel: color-mix(in srgb, #1b1e25 calc(var(--winA, 1) * 100%), transparent); --panel2: color-mix(in srgb, #222630 calc(var(--winA, 1) * 100%), transparent); }
 :root.translucent dialog { --bg: #14161b; --panel: #1b1e25; --panel2: #222630; }
 :root.translucent .lock { background: color-mix(in srgb, #101217 calc(var(--winA, 1) * 100%), transparent); }
+:root.translucent.custombar { --tb: color-mix(in srgb, #14161b calc(var(--winA, 1) * 100%), transparent); }

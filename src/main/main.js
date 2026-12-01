@@ -165,6 +165,16 @@ function registerIpc() {
       try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
       return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
+    // Windows 11: fundo "acrílico" do sistema + fundo da página translúcido (CSS) = fundo translúcido e letras nítidas
+    const build = Number((os.release().split('.')[2]) || 0);
+    if (process.platform === 'win32' && build >= 22621 && win && !win.isDestroyed()) {
+      try {
+        if (pct < 100) { win.setBackgroundMaterial('acrylic'); win.setBackgroundColor('#00000000'); }
+        else { win.setBackgroundMaterial('none'); win.setBackgroundColor('#14161b'); }
+        try { win.setTitleBarOverlay({ color: pct < 100 ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 }); } catch { /* ignora */ }
+        return { supported: true, mode: 'css', transparentWindow: true };
+      } catch { /* cai para a opacidade da janela inteira */ }
+    }
     if (win && !win.isDestroyed()) { try { win.setOpacity(n); } catch { return { supported: false }; } }
     return { supported: true, mode: 'native' };
   });
