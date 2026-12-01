@@ -1079,7 +1079,7 @@ $('#btnFont').onclick = async () => {
       try { localStorage.setItem('mouseCopy', mouse.checked ? '1' : '0'); localStorage.setItem('winOpacity', op.value); } catch { /* ignora */ }
       const opRes = await applyOpacity(Number(op.value));
       if (opRes && opRes.needsRestart) {
-        const go = await dialog('Reiniciar para ativar', [h('div', {}, 'No Linux a transparência precisa que a janela seja criada de novo. Reiniciar agora fecha as conexões abertas.')],
+        const go = await dialog('Reiniciar para ativar', [h('div', {}, 'A transparência precisa que a janela seja criada de novo (só na primeira vez). Reiniciar agora fecha as conexões abertas.')],
           [{ label: 'Depois', onClick: (c) => c(false) }, { label: 'Reiniciar agora', cls: 'primary', onClick: (c) => c(true) }]);
         if (go) { try { await api.relaunch(); } catch (e) { toast(errMsg(e)); } }
       }

@@ -45,16 +45,18 @@ const requireStore = () => { if (!store) throw new Error('Cofre bloqueado'); ret
 const winPrefFile = () => path.join(app.getPath('userData'), 'window.json');
 const readWinPref = () => { try { return JSON.parse(fs.readFileSync(winPrefFile(), 'utf8')) || {}; } catch { return {}; } };
 let winTransparent = false;
+const win11 = () => process.platform === 'win32' && Number((os.release().split('.')[2]) || 0) >= 22621;
 
 function createWindow() {
-  winTransparent = process.platform === 'linux' && Number(readWinPref().opacity) < 100;
+  const wantTr = Number(readWinPref().opacity) < 100;
+  winTransparent = wantTr && (process.platform === 'linux' || (process.platform === 'win32' && win11()));
   // sem o menu padrão do Electron: nele Ctrl+R recarrega a janela e derrubaria todas as conexões abertas
   if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
   else Menu.setApplicationMenu(null);
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 560, title: 'NetDeck',
-    ...(winTransparent ? { transparent: true, backgroundColor: '#00000000' } : { backgroundColor: '#14161b' }),
-    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    ...(winTransparent ? (process.platform === 'win32' ? { backgroundMaterial: 'acrylic', backgroundColor: '#00000000' } : { transparent: true, backgroundColor: '#00000000' }) : { backgroundColor: '#14161b' }),
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: winTransparent ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
@@ -165,15 +167,16 @@ function registerIpc() {
       try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
       return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
-    // Windows 11: fundo "acrílico" do sistema + fundo da página translúcido (CSS) = fundo translúcido e letras nítidas
-    const build = Number((os.release().split('.')[2]) || 0);
-    if (process.platform === 'win32' && build >= 22621 && win && !win.isDestroyed()) {
-      try {
-        if (pct < 100) { win.setBackgroundMaterial('acrylic'); win.setBackgroundColor('#00000000'); }
-        else { win.setBackgroundMaterial('none'); win.setBackgroundColor('#14161b'); }
-        try { win.setTitleBarOverlay({ color: pct < 100 ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 }); } catch { /* ignora */ }
-        return { supported: true, mode: 'css', transparentWindow: true };
-      } catch { /* cai para a opacidade da janela inteira */ }
+    // Windows 11: fundo "acrílico" do sistema (a janela precisa nascer com ele: na primeira vez pede reinício) + fundo da página translúcido (CSS)
+    if (win11() && win && !win.isDestroyed()) {
+      try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
+      if (winTransparent) {
+        try {
+          win.setBackgroundMaterial(pct < 100 ? 'acrylic' : 'none');
+          win.setTitleBarOverlay({ color: pct < 100 ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 });
+        } catch { /* ignora */ }
+      }
+      return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
     if (win && !win.isDestroyed()) { try { win.setOpacity(n); } catch { return { supported: false }; } }
     return { supported: true, mode: 'native' };
