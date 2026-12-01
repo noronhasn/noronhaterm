@@ -56,7 +56,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 560, title: 'NetDeck',
     ...(winTransparent ? (process.platform === 'win32' ? { backgroundMaterial: 'acrylic', backgroundColor: '#00000000' } : { transparent: true, backgroundColor: '#00000000' }) : { backgroundColor: '#14161b' }),
-    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: winTransparent ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    ...(process.platform === 'win32' && !winTransparent ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), // com a transparência (acrílico) a janela usa a barra padrão do Windows icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
@@ -171,10 +171,7 @@ function registerIpc() {
     if (win11() && win && !win.isDestroyed()) {
       try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
       if (winTransparent) {
-        try {
-          win.setBackgroundMaterial(pct < 100 ? 'acrylic' : 'none');
-          win.setTitleBarOverlay({ color: pct < 100 ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 });
-        } catch { /* ignora */ }
+        try { win.setBackgroundMaterial(pct < 100 ? 'acrylic' : 'none'); } catch { /* ignora */ }
       }
       return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
@@ -184,9 +181,9 @@ function registerIpc() {
   ipcMain.handle('app:relaunch', () => { if (store) { store.vault.lock(); store = null; } app.relaunch(); app.exit(0); });
   ipcMain.handle('neighbors:scan', () => require('./mndp').discover());
   // barra de título colorida (Windows): a cor acompanha o tema
-  ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' }));
+  ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' && !winTransparent }));
   ipcMain.handle('app:titleBar', (_e, ui) => {
-    if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+    if (process.platform !== 'win32' || winTransparent || !win || win.isDestroyed()) return;
     const c = ui === 'matrix' ? { color: '#000000', symbolColor: '#1fdc50' } : { color: '#14161b', symbolColor: '#d7dae0' };
     try { win.setTitleBarOverlay({ ...c, height: 32 }); } catch { /* sem suporte */ }
   });

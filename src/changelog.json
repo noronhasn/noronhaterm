@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.4.36",
+    "date": "2026-12-01",
+    "itens": [
+      "Windows 11: com a transparência ligada a janela usa a barra de título padrão do Windows, que é o que permite o efeito acrílico no fundo"
+    ]
+  },
+  {
     "version": "0.4.35",
     "date": "2026-12-01",
     "itens": [
