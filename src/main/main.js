@@ -49,19 +49,22 @@ const win11 = () => process.platform === 'win32' && Number((os.release().split('
 
 function createWindow() {
   nativeTheme.themeSource = 'dark'; // barra de título e acrílico escuros, combinando com o programa (no tema claro do Windows ficavam esbranquiçados)
-  const wantTr = Number(readWinPref().opacity) < 100;
-  winTransparent = wantTr && (process.platform === 'linux' || (process.platform === 'win32' && win11()));
+  const pref = readWinPref();
+  const wantTr = Number(pref.opacity) < 100;
+  // Linux: sempre fundo translúcido. Windows: só se o modo "só o fundo" (experimental) estiver ligado; senão a opacidade da janela inteira
+  winTransparent = wantTr && (process.platform === 'linux' || (process.platform === 'win32' && pref.bgOnly === true));
   // sem o menu padrão do Electron: nele Ctrl+R recarrega a janela e derrubaria todas as conexões abertas
   if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
   else Menu.setApplicationMenu(null);
   win = new BrowserWindow({
     width: 1280, height: 800, minWidth: 900, minHeight: 560, resizable: true, maximizable: true, minimizable: true, title: 'NetDeck',
-    ...(winTransparent ? (process.platform === 'win32' ? { backgroundMaterial: 'acrylic', backgroundColor: '#00000000' } : { transparent: true, backgroundColor: '#00000000' }) : { backgroundColor: '#14161b' }),
-    ...(process.platform === 'win32' && !winTransparent ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), // com a transparência (acrílico) a janela usa a barra padrão do Windows icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
+    ...(winTransparent ? { transparent: true, backgroundColor: '#00000000' } : { backgroundColor: '#14161b' }),
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: winTransparent ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}),
+    icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
-  // com o efeito acrílico o Windows pode deixar o botão de maximizar desativado: força a janela a continuar redimensionável
+  // garante que a janela continue redimensionável e maximizável (janelas transparentes às vezes perdem isso)
   try { win.setResizable(true); win.setMaximizable(true); win.setMinimizable(true); } catch { /* ignora */ }
   win.once('ready-to-show', () => { try { win.setResizable(true); win.setMaximizable(true); } catch { /* ignora */ } });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -164,21 +167,20 @@ function registerIpc() {
   ipcMain.handle('clip:write', (_e, text) => { if (typeof text === 'string') clipboard.writeText(text.slice(0, 5 * 1024 * 1024)); });
   ipcMain.handle('clip:read', () => clipboard.readText());
   // transparência da janela (como o Terminator). Windows/macOS: opacidade da janela. Linux: fundo translúcido (janela transparente; precisa reiniciar na 1ª vez)
-  ipcMain.handle('app:opacity', (_e, v) => {
+  ipcMain.handle('app:opacity', (_e, v, bgOnly) => {
     const n = Math.min(1, Math.max(0.3, Number(v) || 1));
     const pct = Math.round(n * 100);
+    const save = (extra) => { try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct, ...extra })); } catch { /* ignora */ } };
     if (process.platform === 'linux') {
-      try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
+      save({});
       return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
-    // Windows 11: fundo "acrílico" do sistema (a janela precisa nascer com ele: na primeira vez pede reinício) + fundo da página translúcido (CSS)
-    if (win11() && win && !win.isDestroyed()) {
-      try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
-      if (winTransparent) {
-        try { win.setBackgroundMaterial(pct < 100 ? 'acrylic' : 'none'); } catch { /* ignora */ }
-      }
+    if (process.platform === 'win32' && bgOnly === true) { // "só o fundo": janela transparente + fundo translúcido na página (experimental)
+      save({ bgOnly: true });
+      if (winTransparent && win && !win.isDestroyed()) { try { win.setTitleBarOverlay({ color: pct < 100 ? '#00000000' : '#14161b', symbolColor: '#d7dae0', height: 32 }); } catch { /* ignora */ } }
       return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
     }
+    if (process.platform === 'win32') save({ bgOnly: false });
     if (win && !win.isDestroyed()) { try { win.setOpacity(n); } catch { return { supported: false }; } }
     return { supported: true, mode: 'native' };
   });
@@ -189,9 +191,9 @@ function registerIpc() {
   ipcMain.handle('app:relaunch', () => { if (store) { store.vault.lock(); store = null; } app.relaunch(); app.exit(0); });
   ipcMain.handle('neighbors:scan', () => require('./mndp').discover());
   // barra de título colorida (Windows): a cor acompanha o tema
-  ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' && !winTransparent }));
+  ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' }));
   ipcMain.handle('app:titleBar', (_e, ui) => {
-    if (process.platform !== 'win32' || winTransparent || !win || win.isDestroyed()) return;
+    if (process.platform !== 'win32' || winTransparent || !win || win.isDestroyed()) return; // com a janela transparente a barra acompanha a transparência
     const c = ui === 'matrix' ? { color: '#000000', symbolColor: '#1fdc50' } : { color: '#14161b', symbolColor: '#d7dae0' };
     try { win.setTitleBarOverlay({ ...c, height: 32 }); } catch { /* sem suporte */ }
   });

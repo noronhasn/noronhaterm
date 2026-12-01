@@ -947,12 +947,14 @@ if (api.chrome) api.chrome().then((c) => { // Windows: barra de título própria
 // Mouse no terminal: selecionar copia e o botão direito cola. Ligado por padrão; "Aa" desliga.
 const winOpacity = () => { try { const v = Number(localStorage.getItem('winOpacity')); return v >= 30 && v <= 100 ? v : 100; } catch { return 100; } };
 let winAlpha = 1; // Linux: fundo translúcido (só vale se a janela foi criada transparente)
-const applyOpacity = async (pct) => {
+const winBgOnly = () => { try { return localStorage.getItem('winBgOnly') === '1'; } catch { return false; } };
+const applyOpacity = async (pct, bg) => {
   const v = Math.min(100, Math.max(30, pct));
   let r = { supported: false };
-  try { if (api.setOpacity) r = (await api.setOpacity(v / 100)) || r; } catch { /* ignora */ }
+  try { if (api.setOpacity) r = (await api.setOpacity(v / 100, bg === undefined ? winBgOnly() : bg)) || r; } catch { /* ignora */ }
   try {
     const root = document.documentElement;
+    if (root && r.mode === 'native' && winAlpha !== 1) { winAlpha = 1; root.classList.remove('translucent'); root.style.setProperty('--winA', '1'); if (typeof applyFont === 'function' && typeof fontPrefs === 'function') applyFont(fontPrefs()); }
     if (root && r.mode === 'css') {
       const on = !!r.transparentWindow && v < 100;
       winAlpha = on ? v / 100 : 1;
@@ -963,7 +965,7 @@ const applyOpacity = async (pct) => {
   } catch { /* ignora */ }
   return r;
 };
-applyOpacity(winOpacity());
+applyOpacity(winOpacity(), winBgOnly());
 const mouseCopy = () => { try { return localStorage.getItem('mouseCopy') !== '0'; } catch { return true; } };
 
 // Atalhos do NetDeck. Ctrl+L terminal local · Ctrl+1…5 abas · Ctrl+R reconecta (só se a sessão caiu; conectada, o Ctrl+R continua
@@ -1039,11 +1041,13 @@ $('#btnFont').onclick = async () => {
   const startOp = winOpacity();
   const opVal = h('span', { class: 'muted' }, startOp + '%');
   const op = h('input', { type: 'range', min: '30', max: '100', step: '5', value: String(startOp) });
-  op.addEventListener('input', () => { opVal.textContent = op.value + '%'; applyOpacity(Number(op.value)); }); // prévia ao vivo
+  const isWin2 = /Windows/i.test(navigator.userAgent || '');
+  const bgChk = h('input', { type: 'checkbox', checked: winBgOnly() });
+  op.addEventListener('input', () => { opVal.textContent = op.value + '%'; applyOpacity(Number(op.value), bgChk.checked); }); // prévia ao vivo
   const isLinux2 = /Linux/i.test(navigator.userAgent || '') && !/Android/i.test(navigator.userAgent || '');
   const opNote = h('div', { class: 'muted' }, isLinux2
     ? 'Deixa o fundo translúcido para ver o que está atrás (como o Terminator); o texto continua nítido. Na primeira vez o NetDeck pede para reiniciar. Precisa de um compositor ativo (a maioria das áreas de trabalho já tem).'
-    : 'Deixa o fundo translúcido (efeito do Windows 11) e o texto nítido. Em versões mais antigas do Windows, a janela inteira fica translúcida, texto também. 100% = normal.');
+    : 'Deixa a janela translúcida para ver o que está atrás (as letras também ficam mais fracas). 100% = normal.');
   const revertOp = (c) => { applyOpacity(startOp); c(undefined); };
   const diag = h('div', { class: 'muted', style: 'font-size:11px' }, '');
   if (api.opacityState) api.opacityState().then((st) => {
@@ -1068,7 +1072,8 @@ $('#btnFont').onclick = async () => {
     h('div', { class: 'grid2' }, field('Fonte', family), field('Outra fonte (opcional)', custom)),
     h('div', { class: 'grid2' }, field('Tamanho (8–40)', size), field('Altura da linha (1–1.6)', lh)),
     h('label', { class: 'check' }, mouse, 'Mouse: copiar ao selecionar e colar com o botão direito'),
-    h('label', { style: 'display:grid;gap:4px' }, h('span', {}, 'Transparência da janela ', opVal), op, opNote, diag),
+    h('label', { style: 'display:grid;gap:4px' }, h('span', {}, 'Transparência da janela ', opVal), op, opNote,
+      isWin2 ? h('label', { class: 'check' }, bgChk, 'Só o fundo translúcido, letras nítidas (experimental; pede para reiniciar)') : '', diag),
     field('Tema da interface', ui),
     field('Chuva de código (só no tema Matrix)', rain),
     field('Cores do texto e do fundo do terminal', theme),
@@ -1076,12 +1081,12 @@ $('#btnFont').onclick = async () => {
     preview,
     h('div', { class: 'muted' }, 'Só aparecem fontes instaladas no Windows. Mais linhas de histórico usam mais memória. Atalhos no terminal: Ctrl + roda do mouse, Ctrl + "+" / "-", Ctrl + 0 (padrão).'),
   ], [{ label: 'Cancelar', onClick: revertOp },
-    { label: 'Padrão', onClick: async (close) => { applyFont({ ...FONT_DEFAULT }); applyRain('empty'); applyUi('padrao'); applyFont({ ...FONT_DEFAULT }); try { localStorage.setItem('winOpacity', '100'); } catch { /* ignora */ } applyOpacity(100); close(true); } },
+    { label: 'Padrão', onClick: async (close) => { applyFont({ ...FONT_DEFAULT }); applyRain('empty'); applyUi('padrao'); applyFont({ ...FONT_DEFAULT }); try { localStorage.setItem('winOpacity', '100'); } catch { /* ignora */ } try { localStorage.setItem('winBgOnly', '0'); } catch { /* ignora */ } applyOpacity(100, false); close(true); } },
     { label: 'Aplicar', cls: 'primary', onClick: async (close) => {
       const f = sanitizeFont(read());
       if (ui.value === 'matrix' && uiTheme() !== 'matrix' && f.theme === 'padrao') f.theme = 'matrix'; // ao ligar o Matrix, o terminal também fica verde
-      try { localStorage.setItem('mouseCopy', mouse.checked ? '1' : '0'); localStorage.setItem('winOpacity', op.value); } catch { /* ignora */ }
-      const opRes = await applyOpacity(Number(op.value));
+      try { localStorage.setItem('mouseCopy', mouse.checked ? '1' : '0'); localStorage.setItem('winOpacity', op.value); localStorage.setItem('winBgOnly', bgChk.checked ? '1' : '0'); } catch { /* ignora */ }
+      const opRes = await applyOpacity(Number(op.value), bgChk.checked);
       if (opRes && opRes.needsRestart) {
         const go = await dialog('Reiniciar para ativar', [h('div', {}, 'A transparência precisa que a janela seja criada de novo (só na primeira vez). Reiniciar agora fecha as conexões abertas.')],
           [{ label: 'Depois', onClick: (c) => c(false) }, { label: 'Reiniciar agora', cls: 'primary', onClick: (c) => c(true) }]);
@@ -1092,7 +1097,7 @@ $('#btnFont').onclick = async () => {
       applyFont(f); // aplica de novo para o terminal pegar a transparência certa
       close(true);
     } },
-  ], { onClose: () => applyOpacity(winOpacity()) }); // fechou sem aplicar (Esc): volta ao valor salvo
+  ], { onClose: () => applyOpacity(winOpacity(), winBgOnly()) }); // fechou sem aplicar (Esc): volta ao valor salvo
 };
 function sanitizeFont(f) {
   const size = Math.min(40, Math.max(8, Math.round(Number(f.size)) || FONT_DEFAULT.size));

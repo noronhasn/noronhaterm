@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.4.40",
+    "date": "2026-12-01",
+    "itens": [
+      "Windows: volta a barra de título única, da mesma cor da tela (sem faixa separada no topo)",
+      "Transparência no Windows: por padrão a janela inteira (funciona sempre); opção experimental \"Só o fundo translúcido, letras nítidas\" em Aa",
+      "Corrigido o ícone da janela, que tinha sumido na 0.4.35"
+    ]
+  },
+  {
     "version": "0.4.39",
     "date": "2026-12-01",
     "itens": [

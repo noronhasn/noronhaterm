@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('api', {
   version: () => inv('app:version'),
   clipWrite: (t) => inv('clip:write', t),
   clipRead: () => inv('clip:read'),
-  setOpacity: (v) => inv('app:opacity', v),
+  setOpacity: (v, bgOnly) => inv('app:opacity', v, bgOnly),
   relaunch: () => inv('app:relaunch'),
   opacityState: () => inv('app:opacityState'),
   neighborsScan: () => inv('neighbors:scan'),
