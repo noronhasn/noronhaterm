@@ -54,12 +54,15 @@ function createWindow() {
   if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
   else Menu.setApplicationMenu(null);
   win = new BrowserWindow({
-    width: 1280, height: 800, minWidth: 900, minHeight: 560, title: 'NetDeck',
+    width: 1280, height: 800, minWidth: 900, minHeight: 560, resizable: true, maximizable: true, minimizable: true, title: 'NetDeck',
     ...(winTransparent ? (process.platform === 'win32' ? { backgroundMaterial: 'acrylic', backgroundColor: '#00000000' } : { transparent: true, backgroundColor: '#00000000' }) : { backgroundColor: '#14161b' }),
     ...(process.platform === 'win32' && !winTransparent ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), // com a transparência (acrílico) a janela usa a barra padrão do Windows icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
+  // com o efeito acrílico o Windows pode deixar o botão de maximizar desativado: força a janela a continuar redimensionável
+  try { win.setResizable(true); win.setMaximizable(true); win.setMinimizable(true); } catch { /* ignora */ }
+  win.once('ready-to-show', () => { try { win.setResizable(true); win.setMaximizable(true); } catch { /* ignora */ } });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   // diagnóstico: erros da interface aparecem no terminal; F12 abre as ferramentas do desenvolvedor
   const wc = win.webContents;

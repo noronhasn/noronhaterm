@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.4.37",
+    "date": "2026-12-01",
+    "itens": [
+      "Corrigido: com a transparência ligada no Windows o botão de maximizar ficava desativado"
+    ]
+  },
+  {
     "version": "0.4.36",
     "date": "2026-12-01",
     "itens": [
