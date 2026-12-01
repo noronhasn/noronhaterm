@@ -4,7 +4,7 @@ for (const st of [process.stdout, process.stderr]) { try { st.on('error', () => 
 process.on('uncaughtException', (e) => {
   try { require('fs').appendFileSync(require('path').join(require('os').tmpdir(), 'netdeck-erro.log'), `${new Date().toISOString()} ${e && e.stack || e}\n`); } catch { /* ignora */ }
 });
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -41,12 +41,19 @@ const vaultFile = (u) => {
 };
 const requireStore = () => { if (!store) throw new Error('Cofre bloqueado'); return store; };
 
+// preferência de transparência (Linux): a janela transparente só pode ser pedida na criação, por isso fica num arquivo lido ao abrir
+const winPrefFile = () => path.join(app.getPath('userData'), 'window.json');
+const readWinPref = () => { try { return JSON.parse(fs.readFileSync(winPrefFile(), 'utf8')) || {}; } catch { return {}; } };
+let winTransparent = false;
+
 function createWindow() {
+  winTransparent = process.platform === 'linux' && Number(readWinPref().opacity) < 100;
   // sem o menu padrão do Electron: nele Ctrl+R recarrega a janela e derrubaria todas as conexões abertas
   if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
   else Menu.setApplicationMenu(null);
   win = new BrowserWindow({
-    width: 1280, height: 800, minWidth: 900, minHeight: 560, backgroundColor: '#14161b', title: 'NetDeck',
+    width: 1280, height: 800, minWidth: 900, minHeight: 560, title: 'NetDeck',
+    ...(winTransparent ? { transparent: true, backgroundColor: '#00000000' } : { backgroundColor: '#14161b' }),
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#14161b', symbolColor: '#d7dae0', height: 32 } } : {}), icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -147,6 +154,21 @@ const getSsh = (id) => { const s = getSession(id); if (!(s instanceof SshSession
 
 function registerIpc() {
   ipcMain.handle('app:version', () => app.getVersion());
+  // área de transferência pelo processo principal: funciona mesmo quando a janela perdeu o foco (o navigator.clipboard falha nesses casos)
+  ipcMain.handle('clip:write', (_e, text) => { if (typeof text === 'string') clipboard.writeText(text.slice(0, 5 * 1024 * 1024)); });
+  ipcMain.handle('clip:read', () => clipboard.readText());
+  // transparência da janela (como o Terminator). Windows/macOS: opacidade da janela. Linux: fundo translúcido (janela transparente; precisa reiniciar na 1ª vez)
+  ipcMain.handle('app:opacity', (_e, v) => {
+    const n = Math.min(1, Math.max(0.3, Number(v) || 1));
+    const pct = Math.round(n * 100);
+    if (process.platform === 'linux') {
+      try { fs.mkdirSync(path.dirname(winPrefFile()), { recursive: true }); fs.writeFileSync(winPrefFile(), JSON.stringify({ opacity: pct })); } catch { /* ignora */ }
+      return { supported: true, mode: 'css', transparentWindow: winTransparent, needsRestart: pct < 100 && !winTransparent };
+    }
+    if (win && !win.isDestroyed()) { try { win.setOpacity(n); } catch { return { supported: false }; } }
+    return { supported: true, mode: 'native' };
+  });
+  ipcMain.handle('app:relaunch', () => { if (store) { store.vault.lock(); store = null; } app.relaunch(); app.exit(0); });
   ipcMain.handle('neighbors:scan', () => require('./mndp').discover());
   // barra de título colorida (Windows): a cor acompanha o tema
   ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' }));

@@ -81,6 +81,9 @@ function refocusTerminal() {
   });
 }
 
+// área de transferência: no computador passa pelo programa (não falha quando a janela perde o foco); no Android usa a do navegador
+const clipCopy = async (t) => { if (!t) return; try { if (api.clipWrite) await api.clipWrite(t); else await navigator.clipboard.writeText(t); } catch { try { await navigator.clipboard.writeText(t); } catch { /* sem acesso */ } } };
+const clipPaste = async () => { try { if (api.clipRead) return await api.clipRead(); return await navigator.clipboard.readText(); } catch { try { return await navigator.clipboard.readText(); } catch { return ''; } } };
 const cancelBtn = { label: 'Cancelar', onClick: (c) => c(undefined) };
 const confirmBox = (msg, okLabel = 'Confirmar', danger = true) =>
   dialog('Confirmação', h('div', {}, msg), [cancelBtn, { label: okLabel, cls: danger ? 'danger' : 'primary', onClick: (c) => c(true) }]).then(Boolean);
@@ -942,6 +945,25 @@ if (api.chrome) api.chrome().then((c) => { // Windows: barra de título própria
 }).catch(() => {});
 
 // Mouse no terminal: selecionar copia e o botão direito cola. Ligado por padrão; "Aa" desliga.
+const winOpacity = () => { try { const v = Number(localStorage.getItem('winOpacity')); return v >= 30 && v <= 100 ? v : 100; } catch { return 100; } };
+let winAlpha = 1; // Linux: fundo translúcido (só vale se a janela foi criada transparente)
+const applyOpacity = async (pct) => {
+  const v = Math.min(100, Math.max(30, pct));
+  let r = { supported: false };
+  try { if (api.setOpacity) r = (await api.setOpacity(v / 100)) || r; } catch { /* ignora */ }
+  try {
+    const root = document.documentElement;
+    if (root && r.mode === 'css') {
+      const on = !!r.transparentWindow && v < 100;
+      winAlpha = on ? v / 100 : 1;
+      root.style.setProperty('--winA', String(winAlpha));
+      root.classList.toggle('translucent', on);
+      if (typeof applyFont === 'function' && typeof fontPrefs === 'function') applyFont(fontPrefs()); // o fundo do terminal acompanha
+    }
+  } catch { /* ignora */ }
+  return r;
+};
+applyOpacity(winOpacity());
 const mouseCopy = () => { try { return localStorage.getItem('mouseCopy') !== '0'; } catch { return true; } };
 
 // Atalhos do NetDeck. Ctrl+L terminal local · Ctrl+1…5 abas · Ctrl+R reconecta (só se a sessão caiu; conectada, o Ctrl+R continua
@@ -977,6 +999,7 @@ const hexA = (hex, a) => { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$
 const themeFor = (id) => {
   const t = { ...THEME, ...(COLOR_THEMES[id] || COLOR_THEMES.padrao)[1] };
   if (rainAll()) t.background = hexA(t.background, rainMode() === 'low' ? 0.62 : 0.42); // deixa a chuva aparecer atrás do texto
+  else if (winAlpha < 1) t.background = hexA(t.background, winAlpha); // janela translúcida (Linux)
   return t;
 };
 function fontPrefs() {
@@ -1013,6 +1036,15 @@ $('#btnFont').onclick = async () => {
   const theme = sel(Object.entries(COLOR_THEMES).map(([k, v]) => [k, v[0]]), cur.theme);
   const ui = sel(Object.entries(UI_THEMES), uiTheme());
   const mouse = h('input', { type: 'checkbox', checked: mouseCopy() });
+  const startOp = winOpacity();
+  const opVal = h('span', { class: 'muted' }, startOp + '%');
+  const op = h('input', { type: 'range', min: '30', max: '100', step: '5', value: String(startOp) });
+  op.addEventListener('input', () => { opVal.textContent = op.value + '%'; applyOpacity(Number(op.value)); }); // prévia ao vivo
+  const isLinux2 = /Linux/i.test(navigator.userAgent || '') && !/Android/i.test(navigator.userAgent || '');
+  const opNote = h('div', { class: 'muted' }, isLinux2
+    ? 'Deixa o fundo translúcido para ver o que está atrás (como o Terminator); o texto continua nítido. Na primeira vez o NetDeck pede para reiniciar. Precisa de um compositor ativo (a maioria das áreas de trabalho já tem).'
+    : 'Deixa a janela translúcida para ver o que está atrás. 100% = normal.');
+  const revertOp = (c) => { applyOpacity(startOp); c(undefined); };
   const rain = sel(Object.entries(RAIN_MODES), rainMode());
   const size = h('input', { type: 'number', min: '8', max: '40', step: '1' }); size.value = String(cur.size);
   const lh = h('input', { type: 'number', min: '1', max: '1.6', step: '0.05' }); lh.value = String(cur.lineHeight);
@@ -1032,24 +1064,31 @@ $('#btnFont').onclick = async () => {
     h('div', { class: 'grid2' }, field('Fonte', family), field('Outra fonte (opcional)', custom)),
     h('div', { class: 'grid2' }, field('Tamanho (8–40)', size), field('Altura da linha (1–1.6)', lh)),
     h('label', { class: 'check' }, mouse, 'Mouse: copiar ao selecionar e colar com o botão direito'),
+    h('label', { style: 'display:grid;gap:4px' }, h('span', {}, 'Transparência da janela ', opVal), op, opNote),
     field('Tema da interface', ui),
     field('Chuva de código (só no tema Matrix)', rain),
     field('Cores do texto e do fundo do terminal', theme),
     field('Histórico para rolar (linhas guardadas por terminal)', scroll),
     preview,
     h('div', { class: 'muted' }, 'Só aparecem fontes instaladas no Windows. Mais linhas de histórico usam mais memória. Atalhos no terminal: Ctrl + roda do mouse, Ctrl + "+" / "-", Ctrl + 0 (padrão).'),
-  ], [cancelBtn,
-    { label: 'Padrão', onClick: async (close) => { applyFont({ ...FONT_DEFAULT }); applyRain('empty'); applyUi('padrao'); applyFont({ ...FONT_DEFAULT }); close(true); } },
+  ], [{ label: 'Cancelar', onClick: revertOp },
+    { label: 'Padrão', onClick: async (close) => { applyFont({ ...FONT_DEFAULT }); applyRain('empty'); applyUi('padrao'); applyFont({ ...FONT_DEFAULT }); try { localStorage.setItem('winOpacity', '100'); } catch { /* ignora */ } applyOpacity(100); close(true); } },
     { label: 'Aplicar', cls: 'primary', onClick: async (close) => {
       const f = sanitizeFont(read());
       if (ui.value === 'matrix' && uiTheme() !== 'matrix' && f.theme === 'padrao') f.theme = 'matrix'; // ao ligar o Matrix, o terminal também fica verde
-      try { localStorage.setItem('mouseCopy', mouse.checked ? '1' : '0'); } catch { /* ignora */ }
+      try { localStorage.setItem('mouseCopy', mouse.checked ? '1' : '0'); localStorage.setItem('winOpacity', op.value); } catch { /* ignora */ }
+      const opRes = await applyOpacity(Number(op.value));
+      if (opRes && opRes.needsRestart) {
+        const go = await dialog('Reiniciar para ativar', [h('div', {}, 'No Linux a transparência precisa que a janela seja criada de novo. Reiniciar agora fecha as conexões abertas.')],
+          [{ label: 'Depois', onClick: (c) => c(false) }, { label: 'Reiniciar agora', cls: 'primary', onClick: (c) => c(true) }]);
+        if (go) { try { await api.relaunch(); } catch (e) { toast(errMsg(e)); } }
+      }
       applyRain(rain.value);
       applyUi(ui.value);
       applyFont(f); // aplica de novo para o terminal pegar a transparência certa
       close(true);
     } },
-  ]);
+  ], { onClose: () => applyOpacity(winOpacity()) }); // fechou sem aplicar (Esc): volta ao valor salvo
 };
 function sanitizeFont(f) {
   const size = Math.min(40, Math.max(8, Math.round(Number(f.size)) || FONT_DEFAULT.size));
@@ -1082,20 +1121,22 @@ function makePane({ name, protocol, hostId, adhoc }) {
       if (e.key === '0') { applyFont({ ...FONT_DEFAULT }); return false; }
     }
     if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true;
-    if (e.code === 'KeyC') { navigator.clipboard.writeText(term.getSelection()); return false; }
-    if (e.code === 'KeyV') { navigator.clipboard.readText().then((t) => term.paste(t)); return false; }
+    if (e.code === 'KeyC') { clipCopy(term.getSelection()); return false; }
+    if (e.code === 'KeyV') { clipPaste().then((t) => { if (t) term.paste(t); }); return false; }
     return true;
   });
   // mouse: selecionar já copia; botão direito sempre cola (desligável em "Aa"). Sem isso: direito copia a seleção ou cola.
-  el.addEventListener('mouseup', (e) => {
-    if (e.button === 0 && mouseCopy() && term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+  // copiar ao selecionar: acompanha a seleção do terminal (pega arrastar, duplo clique, triplo clique e soltar o mouse fora da janela)
+  let selTimer = null;
+  term.onSelectionChange(() => {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => { if (mouseCopy() && term.hasSelection()) clipCopy(term.getSelection()); }, 150);
   });
   el.addEventListener('contextmenu', async (e) => {
     e.preventDefault();
-    try {
-      if (!mouseCopy() && term.hasSelection()) { await navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); }
-      else term.paste(await navigator.clipboard.readText());
-    } catch { /* sem permissão da área de transferência */ }
+    if (!mouseCopy() && term.hasSelection()) { await clipCopy(term.getSelection()); term.clearSelection(); return; }
+    const t = await clipPaste();
+    if (t) term.paste(t);
   });
   el.addEventListener('mousedown', () => focusPane(pane), true);
   el.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoomFont(e.deltaY < 0 ? 1 : -1); } }, { passive: false });

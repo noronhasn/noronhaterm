@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.4.33",
+    "date": "2026-12-01",
+    "itens": [
+      "Linux: transparência da janela como no Terminator — fundo translúcido e texto nítido (em Aa; na primeira vez pede para reiniciar; precisa de compositor ativo)",
+      "Windows: a transparência continua pela opacidade da janela inteira"
+    ]
+  },
+  {
+    "version": "0.4.32",
+    "date": "2026-12-01",
+    "itens": [
+      "Copiar e colar mais confiável: a área de transferência agora passa pelo programa e não falha quando a janela perde o foco",
+      "Copiar ao selecionar passou a funcionar também com duplo clique, triplo clique e ao soltar o mouse fora do terminal",
+      "Transparência da janela (em Aa): controle de 30% a 100% para ver o que está atrás, como no Terminator (Windows; no Linux ainda não)"
+    ]
+  },
+  {
     "version": "0.4.31",
     "date": "2026-11-22",
     "itens": [

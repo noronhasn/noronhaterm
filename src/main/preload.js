@@ -6,6 +6,10 @@ const EVENTS = new Set(['session:data', 'session:close', 'session:status', 'prom
 
 contextBridge.exposeInMainWorld('api', {
   version: () => inv('app:version'),
+  clipWrite: (t) => inv('clip:write', t),
+  clipRead: () => inv('clip:read'),
+  setOpacity: (v) => inv('app:opacity', v),
+  relaunch: () => inv('app:relaunch'),
   neighborsScan: () => inv('neighbors:scan'),
   chrome: () => inv('app:chrome'),
   setTitleBar: (ui) => inv('app:titleBar', ui),

@@ -46,7 +46,7 @@ function setup() {
 
   class Terminal {
     constructor() { this.cols = 80; this.rows = 24; }
-    loadAddon() {} open() { this.opened = true; } onData() {} onResize() {} attachCustomKeyEventHandler() {}
+    loadAddon() {} open() { this.opened = true; } onData() {} onResize() {} onSelectionChange() {} attachCustomKeyEventHandler() {}
     writeln(m) { log.writes.push(m); } write() {} dispose() { this.disposed = true; } focus() {}
   }
   const winListeners = {};
