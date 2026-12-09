@@ -71,14 +71,16 @@ function createWindow() {
     try {
       if (!win || win.isDestroyed()) return;
       let ins = { l: 0, t: 0, r: 0, b: 0 };
-      if (win.isMaximized() && !win.isFullScreen()) {
+      const bb = win.getBounds(); const wa = screen.getDisplayMatching(bb).workArea;
+      // janela transparente nem sempre responde isMaximized(): vale também quando ela ocupa a área útil inteira
+      if (!win.isFullScreen() && (win.isMaximized() || (bb.width >= wa.width && bb.height >= wa.height))) {
         const b = win.getBounds(); const w = screen.getDisplayMatching(b).workArea;
         ins = { l: Math.max(0, w.x - b.x), t: Math.max(0, w.y - b.y), r: Math.max(0, b.x + b.width - (w.x + w.width)), b: Math.max(0, b.y + b.height - (w.y + w.height)) };
       }
       win.webContents.send('win:insets', ins);
     } catch { /* ignora */ }
   };
-  for (const ev of ['maximize', 'unmaximize', 'resize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, sendInsets);
+  for (const ev of ['maximize', 'unmaximize', 'resize', 'enter-full-screen', 'leave-full-screen', 'move', 'moved']) win.on(ev, sendInsets);
   win.webContents.on('did-finish-load', sendInsets);
   win.once('ready-to-show', () => { try { win.setResizable(true); win.setMaximizable(true); } catch { /* ignora */ } });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));

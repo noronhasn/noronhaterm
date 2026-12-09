@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.4.44",
+    "date": "2026-12-09",
+    "itens": [
+      "Tela cheia: ajuste do rodapé também quando o Windows não informa que a janela está maximizada"
+    ]
+  },
+  {
     "version": "0.4.43",
     "date": "2026-12-09",
     "itens": [
