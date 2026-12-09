@@ -205,3 +205,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 :root.translucent dialog { --bg: #14161b; --panel: #1b1e25; --panel2: #222630; }
 :root.translucent .lock { background: color-mix(in srgb, #101217 calc(var(--winA, 1) * 100%), transparent); }
 :root.translucent.custombar { --tb: color-mix(in srgb, #14161b calc(var(--winA, 1) * 100%), transparent); }
+
+/* transparência: só a área do terminal fica translúcida; lateral, abas e barra de baixo continuam legíveis (mín. 92% de opacidade) */
+:root.translucent { --panel: color-mix(in srgb, #1b1e25 calc(max(var(--winA, 1), 0.92) * 100%), transparent); --panel2: color-mix(in srgb, #222630 calc(max(var(--winA, 1), 0.92) * 100%), transparent); }
+:root.translucent .terms { background: transparent; }
+:root.translucent .side-foot, :root.translucent .status, :root.translucent .topbar { background: var(--panel); }
+
+/* maximizada: recua o conteúdo se a janela passar da área útil da tela */
+:root.inset body { box-sizing: border-box; padding: var(--ins-t, 0) var(--ins-r, 0) var(--ins-b, 0) var(--ins-l, 0); }
+:root.inset.custombar body { padding-top: calc(32px + var(--ins-t, 0px)); }
+:root.inset .app, :root.inset .main, :root.inset .sidebar { height: calc(100vh - var(--ins-t, 0px) - var(--ins-b, 0px)); }
+:root.inset.custombar .app, :root.inset.custombar .main, :root.inset.custombar .sidebar { height: calc(100vh - 32px - var(--ins-t, 0px) - var(--ins-b, 0px)); }

@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.4.42",
+    "date": "2026-12-09",
+    "itens": [
+      "Janela maximizada: rodapé e barra de status não ficam mais cortados",
+      "Transparência: lateral e barras mais opacas para o texto não se misturar"
+    ]
+  },
+  {
+    "version": "0.4.41",
+    "date": "2026-12-09",
+    "itens": [
+      "Transparência só no terminal: lateral, abas e barra de baixo ficam legíveis e não se misturam mais com o texto da janela de trás"
+    ]
+  },
+  {
     "version": "0.4.40",
     "date": "2026-12-01",
     "itens": [

@@ -848,6 +848,13 @@ async function serversDialog() {
 }
 
 // ---------------------------------------------------------------- prompt vindo do processo principal
+api.on('win:insets', (i) => {
+  const st = document.documentElement.style;
+  st.setProperty('--ins-l', (i.l || 0) + 'px'); st.setProperty('--ins-t', (i.t || 0) + 'px');
+  st.setProperty('--ins-r', (i.r || 0) + 'px'); st.setProperty('--ins-b', (i.b || 0) + 'px');
+  document.documentElement.classList.toggle('inset', !!(i.l || i.t || i.r || i.b));
+});
+
 api.on('prompt:ask', async (id, title, label, secret) => {
   const inp = h('input', { type: secret ? 'password' : 'text', autocomplete: 'off' });
   const v = await dialog(title, field(label, inp), [

@@ -4,7 +4,7 @@ for (const st of [process.stdout, process.stderr]) { try { st.on('error', () => 
 process.on('uncaughtException', (e) => {
   try { require('fs').appendFileSync(require('path').join(require('os').tmpdir(), 'netdeck-erro.log'), `${new Date().toISOString()} ${e && e.stack || e}\n`); } catch { /* ignora */ }
 });
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard, nativeTheme, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -66,6 +66,20 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   // garante que a janela continue redimensionável e maximizável (janelas transparentes às vezes perdem isso)
   try { win.setResizable(true); win.setMaximizable(true); win.setMinimizable(true); } catch { /* ignora */ }
+  // janela maximizada/tela cheia pode passar da área útil da tela (sem moldura/transparente): avisa o renderer para recuar o conteúdo
+  const sendInsets = () => {
+    try {
+      if (!win || win.isDestroyed()) return;
+      let ins = { l: 0, t: 0, r: 0, b: 0 };
+      if (win.isMaximized() && !win.isFullScreen()) {
+        const b = win.getBounds(); const w = screen.getDisplayMatching(b).workArea;
+        ins = { l: Math.max(0, w.x - b.x), t: Math.max(0, w.y - b.y), r: Math.max(0, b.x + b.width - (w.x + w.width)), b: Math.max(0, b.y + b.height - (w.y + w.height)) };
+      }
+      win.webContents.send('win:insets', ins);
+    } catch { /* ignora */ }
+  };
+  for (const ev of ['maximize', 'unmaximize', 'resize', 'enter-full-screen', 'leave-full-screen']) win.on(ev, sendInsets);
+  win.webContents.on('did-finish-load', sendInsets);
   win.once('ready-to-show', () => { try { win.setResizable(true); win.setMaximizable(true); } catch { /* ignora */ } });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   // diagnóstico: erros da interface aparecem no terminal; F12 abre as ferramentas do desenvolvedor

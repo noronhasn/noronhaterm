@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
-const EVENTS = new Set(['session:data', 'session:close', 'session:status', 'prompt:ask', 'update:progress', 'update:ready', 'update:error']);
+const EVENTS = new Set(['session:data', 'session:close', 'session:status', 'prompt:ask', 'update:progress', 'update:ready', 'update:error', 'win:insets']);
 
 contextBridge.exposeInMainWorld('api', {
   version: () => inv('app:version'),
