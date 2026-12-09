@@ -28,6 +28,9 @@ function algorithmsFor(hop) {
   return out;
 }
 
+const SIG_FAIL = /signature verification failed|handshake failed/i;
+const HOSTKEY_FALLBACKS = [['ssh-rsa'], ['rsa-sha2-256', 'rsa-sha2-512'], ['ecdsa-sha2-nistp256'], ['ssh-ed25519'], ['ssh-dss']];
+
 function explainError(e, hop) {
   const m = String((e && e.message) || e);
   if (/no matching (key exchange|host key|cipher|mac)/i.test(m)) {
@@ -104,9 +107,11 @@ class SshSession {
     for (let i = 0; i < chain.length; i++) {
       const hop = chain[i];
       this.onStatus(`${i < chain.length - 1 ? 'Jump host' : 'Conectando'}: ${hop.address}:${hop.port || 22}...`);
-      const client = new Client();
+      let client = new Client();
       this.clients.push(client);
-      await this._connect(client, hop, sock);
+      const used = await this._connect(client, hop, sock);
+      if (used !== client) this.clients[this.clients.length - 1] = used;
+      client = used;
       client.on('error', (e) => this.onStatus('Erro: ' + e.message));
       client.on('close', () => this._finish('Conexão encerrada'));
       if (i < chain.length - 1) {
@@ -142,14 +147,29 @@ class SshSession {
       if (pw === null) throw new Error('Conexão cancelada');
       cfg.password = pw;
     }
-    await new Promise((resolve, reject) => {
-      client.once('ready', resolve);
-      client.once('error', (e) => reject(explainError(e, hop)));
-      client.on('keyboard-interactive', (name, instr, lang, prompts, finish) => {
-        finish(prompts.map(() => cfg.password || ''));
+    const attempt = (cl, c) => new Promise((resolve, reject) => {
+      cl.once('ready', resolve);
+      cl.once('error', (e) => reject(e));
+      cl.on('keyboard-interactive', (name, instr, lang, prompts, finish) => {
+        finish(prompts.map(() => c.password || ''));
       });
-      client.connect(cfg);
+      cl.connect(c);
     });
+    try {
+      await attempt(client, cfg);
+      return client;
+    } catch (e) {
+      if (!SIG_FAIL.test(String((e && e.message) || e))) throw explainError(e, hop);
+      // alguns equipamentos falham na assinatura da chave de host com o algoritmo preferido: tenta os outros um a um
+      let last = e;
+      for (const hk of HOSTKEY_FALLBACKS) {
+        try { client.end(); } catch { /* ignora */ }
+        const cl = new this.Client();
+        const c2 = { ...cfg, algorithms: { ...(cfg.algorithms || {}), serverHostKey: hk } };
+        try { await attempt(cl, c2); return cl; } catch (e2) { last = e2; try { cl.end(); } catch { /* ignora */ } client = cl; }
+      }
+      throw explainError(last, hop);
+    }
   }
 
   async _verifyHostKey(hop, key) {
