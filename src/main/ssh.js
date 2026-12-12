@@ -38,6 +38,9 @@ function explainError(e, hop) {
       ? `${m}. Edite o host e marque “Permitir algoritmos antigos”.`
       : `${m}. O equipamento exige um algoritmo que o app não suporta.`);
   }
+  if (/ECONNREFUSED/i.test(m)) {
+    return new Error(`${m}. O equipamento recusou a porta ${hop.port || 22}: o SSH pode estar desligado ou em outra porta. Se ele só aceita Telnet (comum em Cisco antigo, como o 3400), edite o host e troque o protocolo para Telnet.`);
+  }
   return e instanceof Error ? e : new Error(m);
 }
 

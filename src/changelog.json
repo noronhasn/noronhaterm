@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.4.46",
+    "date": "2026-12-12",
+    "itens": [
+      "Tela cheia: a última linha do terminal (onde fica o cursor) não fica mais escondida atrás da barra de status"
+    ]
+  },
+  {
+    "version": "0.4.45",
+    "date": "2026-12-12",
+    "itens": [
+      "Erro \"connection refused\" no SSH agora explica que o equipamento pode só aceitar Telnet e como trocar o protocolo do host"
+    ]
+  },
+  {
     "version": "0.4.44",
     "date": "2026-12-09",
     "itens": [

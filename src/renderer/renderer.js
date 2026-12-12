@@ -853,6 +853,9 @@ api.on('win:insets', (i) => {
   st.setProperty('--ins-l', (i.l || 0) + 'px'); st.setProperty('--ins-t', (i.t || 0) + 'px');
   st.setProperty('--ins-r', (i.r || 0) + 'px'); st.setProperty('--ins-b', (i.b || 0) + 'px');
   document.documentElement.classList.toggle('inset', !!(i.l || i.t || i.r || i.b));
+  // recalcula as linhas do terminal depois que o layout assentou (evita a última linha ficar escondida atrás da barra de status)
+  setTimeout(() => { try { scheduleFit(); } catch { /* ignora */ } }, 60);
+  setTimeout(() => { try { scheduleFit(); } catch { /* ignora */ } }, 300);
 });
 
 api.on('prompt:ask', async (id, title, label, secret) => {

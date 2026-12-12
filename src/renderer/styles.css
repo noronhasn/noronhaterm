@@ -216,3 +216,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 :root.inset.custombar body { padding-top: calc(32px + var(--ins-t, 0px)); }
 :root.inset .app, :root.inset .main, :root.inset .sidebar { height: calc(100vh - var(--ins-t, 0px) - var(--ins-b, 0px)); }
 :root.inset.custombar .app, :root.inset.custombar .main, :root.inset.custombar .sidebar { height: calc(100vh - 32px - var(--ins-t, 0px) - var(--ins-b, 0px)); }
+
+/* folga embaixo do terminal: a última linha nunca encosta na barra de status */
+.term { padding-bottom: 6px; }
+:root.inset .terms { overflow: hidden; }
