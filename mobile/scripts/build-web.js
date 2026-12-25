@@ -21,7 +21,7 @@ for (const f of need) if (!fs.existsSync(f)) throw new Error('Falta ' + f + ' â€
 fs.rmSync(www, { recursive: true, force: true });
 fs.mkdirSync(path.join(www, 'vendor'), { recursive: true });
 for (const f of need) fs.copyFileSync(f, path.join(www, 'vendor', path.basename(f)));
-for (const f of ['styles.css', 'layout.js', 'renderer.js']) fs.copyFileSync(path.join(root, 'src', 'renderer', f), path.join(www, f));
+for (const f of ['styles.css', 'layout.js', 'commands.js', 'renderer.js']) fs.copyFileSync(path.join(root, 'src', 'renderer', f), path.join(www, f));
 for (const f of ['mobile.css', 'keybar.js']) fs.copyFileSync(path.join(here, 'web', f), path.join(www, f));
 fs.writeFileSync(path.join(www, 'version.js'), `window.__NETDECK_VERSION__ = ${JSON.stringify(pkg.version)};\n`);
 

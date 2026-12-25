@@ -1841,6 +1841,54 @@ else {
     }, x.label)));
     await dialog('Escolher terminal local', [box, h('div', { class: 'muted' }, 'O que você escolher também passa a ser o do botão 💻 Local.')], [{ label: 'Fechar', onClick: (c) => c(true) }]);
   };
+  // guia de comandos entre fabricantes: clique escolhe, dá para editar os <valores>, copiar ou enviar ao terminal ativo
+  $('#btnCmds').onclick = async () => {
+    const G = (typeof window !== 'undefined' && window.CMD_GUIDE) || { vendors: [], rows: [], cats: [] };
+    const saved = (() => { try { return JSON.parse(localStorage.getItem('cmdVendors') || 'null'); } catch { return null; } })();
+    const on = new Set(saved && saved.length ? saved : G.vendors.map((v) => v.id));
+    const search = h('input', { placeholder: 'Buscar tarefa ou comando (ex.: vlan, ospf, backup)…' });
+    const catSel = h('select', {}, [h('option', { value: '' }, 'Todas as categorias'), ...G.cats.map((c) => h('option', { value: c }, c))]);
+    const body = h('div', { class: 'cmdg-scroll' });
+    const edit = h('textarea', { class: 'cmdg-edit', rows: 3, placeholder: 'Clique em um comando da tabela. Troque os <valores> aqui antes de copiar ou enviar.' });
+    const checks = h('div', { class: 'cmdg-vend' }, G.vendors.map((v) => {
+      const cb = h('input', { type: 'checkbox', checked: on.has(v.id), onchange: () => { if (cb.checked) on.add(v.id); else on.delete(v.id); try { localStorage.setItem('cmdVendors', JSON.stringify([...on])); } catch { /* ignora */ } render(); } });
+      return h('label', { class: 'check' }, cb, v.name);
+    }));
+    const render = () => {
+      const q = search.value.trim().toLowerCase();
+      const vs = G.vendors.filter((v) => on.has(v.id));
+      const rows = G.rows.filter((x) => (!catSel.value || x.cat === catSel.value)
+        && (!q || x.task.toLowerCase().includes(q) || x.cat.toLowerCase().includes(q) || vs.some((v) => String(x[v.id] || '').toLowerCase().includes(q))));
+      const head = h('tr', {}, [h('th', {}, 'Tarefa'), ...vs.map((v) => h('th', {}, v.name))]);
+      const trs = [];
+      let last = '';
+      for (const x of rows) {
+        if (x.cat !== last) { last = x.cat; trs.push(h('tr', { class: 'cmdg-cat' }, h('td', { colspan: String(vs.length + 1) }, x.cat))); }
+        trs.push(h('tr', {}, [h('td', { class: 'cmdg-task' }, x.task), ...vs.map((v) => {
+          const c = x[v.id];
+          return c ? h('td', { class: 'cmdg-cmd', title: 'Clique para escolher', onclick: () => { edit.value = c; edit.focus(); } }, c) : h('td', { class: 'cmdg-none' }, '—');
+        })]));
+      }
+      body.replaceChildren(h('table', { class: 'cmdg' }, [h('thead', {}, head), h('tbody', {}, trs)]));
+      if (!rows.length) body.replaceChildren(h('div', { class: 'muted' }, 'Nada encontrado.'));
+    };
+    search.oninput = render; catSel.onchange = render;
+    const toTerm = () => {
+      const t = edit.value.trim();
+      if (!t) { toast('Escolha um comando na tabela'); return; }
+      if (!activePane || !activePane.connected) { toast('Abra uma sessão conectada para enviar'); return; }
+      api.input(activePane.sid, t.replace(/\r?\n/g, '\r')); // não aperta Enter no final: você confere e aperta
+      const fechar = document.querySelector('dialog[open] .dlg-foot button'); if (fechar) fechar.click();
+    };
+    const bar = h('div', { class: 'cmdg-bar' }, [edit, h('div', { class: 'cmdg-btns' }, [
+      h('button', { type: 'button', onclick: async () => { if (edit.value.trim()) { await clipCopy(edit.value); toast('Copiado'); } else toast('Escolha um comando na tabela'); } }, 'Copiar'),
+      h('button', { type: 'button', class: 'primary', onclick: toTerm }, 'Enviar ao terminal'),
+    ])]);
+    render();
+    await dialog('📖 Guia de comandos', [h('div', { class: 'cmdg-top' }, [search, catSel]), checks, body, bar,
+      h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS (confira na sua versão).')],
+    [{ label: 'Fechar', onClick: (c) => c(true) }]);
+  };
   // vizinhos MikroTik (MNDP): lista como a aba Neighbors do WinBox
   const fmtUp = (s) => { const d = Math.floor(s / 86400); const hh = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); return (d ? d + 'd ' : '') + String(hh).padStart(2, '0') + ':' + String(m).padStart(2, '0'); };
   $('#btnNeigh').onclick = async () => {

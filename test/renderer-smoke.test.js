@@ -70,6 +70,7 @@ function setup() {
   vm.createContext(ctx);
   const dir = path.join(__dirname, '..', 'src', 'renderer');
   vm.runInContext(fs.readFileSync(path.join(dir, 'layout.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(dir, 'commands.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(dir, 'renderer.js'), 'utf8'), ctx);
   return { ctx, byId, created, log, events, winListeners };
 }

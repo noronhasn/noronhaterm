@@ -220,3 +220,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 /* folga embaixo do terminal: a última linha nunca encosta na barra de status */
 .term { padding-bottom: 6px; }
 :root.inset .terms { overflow: hidden; }
+
+/* guia de comandos */
+dialog:has(.cmdg-scroll) { width: min(1180px, 96vw); max-width: 96vw; }
+.cmdg-top { display: grid; grid-template-columns: 1fr 220px; gap: 8px; }
+.cmdg-vend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.cmdg-scroll { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+table.cmdg { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.cmdg th { position: sticky; top: 0; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); z-index: 1; }
+table.cmdg td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.cmdg td.cmdg-task { font-weight: 600; min-width: 170px; }
+table.cmdg td.cmdg-cmd { font-family: Consolas, monospace; white-space: pre-wrap; cursor: pointer; word-break: break-word; }
+table.cmdg td.cmdg-cmd:hover { background: rgba(79, 140, 255, .18); }
+table.cmdg td.cmdg-none { color: var(--muted); }
+table.cmdg tr.cmdg-cat td { background: var(--panel2); color: var(--accent); font-weight: 700; }
+.cmdg-bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
+.cmdg-edit { font-family: Consolas, monospace; font-size: 12px; resize: vertical; min-height: 52px; }
+.cmdg-btns { display: grid; gap: 6px; align-content: start; }
