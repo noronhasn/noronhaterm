@@ -50,9 +50,10 @@ class Vault {
     let doc;
     try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch { throw new VaultError('Arquivo de cofre ilegível', 'CORRUPT'); }
-    if (doc.format !== FORMAT) throw new VaultError('Formato de cofre desconhecido', 'CORRUPT');
+    if (!doc || doc.format !== FORMAT) throw new VaultError('Formato de cofre desconhecido', 'CORRUPT');
     const kdf = doc.kdf;
-    if (!kdf || !Number.isInteger(kdf.N) || kdf.N < 1024 || kdf.N > KDF_MAX_N || (kdf.N & (kdf.N - 1))) {
+    if (!kdf || !Number.isInteger(kdf.N) || kdf.N < 1024 || kdf.N > KDF_MAX_N || (kdf.N & (kdf.N - 1))
+      || !(Number.isInteger(kdf.r) && kdf.r >= 1 && kdf.r <= 32) || !(Number.isInteger(kdf.p) && kdf.p >= 1 && kdf.p <= 16) || typeof doc.salt !== 'string') {
       throw new VaultError('Parâmetros do cofre inválidos', 'CORRUPT');
     }
     const salt = Buffer.from(doc.salt, 'base64');
@@ -97,10 +98,11 @@ class Vault {
     }
     const salt = crypto.randomBytes(16);
     const key = deriveKey(newPassword, salt, this._kdf);
-    this._key.fill(0);
+    const old = { key: this._key, salt: this._salt };
     this._key = key;
     this._salt = salt;
-    this.save();
+    try { this.save(); } catch (e) { this._key = old.key; this._salt = old.salt; key.fill(0); throw e; } // não gravou: continua valendo a senha antiga
+    old.key.fill(0);
   }
 
   lock() {

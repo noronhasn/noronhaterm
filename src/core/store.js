@@ -32,6 +32,24 @@ class Store {
     d.knownHosts ||= {};
     d.settings ||= {};
     this.data = d;
+    this._repairOwned();
+  }
+
+  // Usuário/senha salvos dentro de um host pertencem só a ele. Cofres antigos podem ter cópias de host apontando para a senha do
+  // original (apagar o original deixava a cópia sem senha) e senhas de hosts que já não existem: aqui cada cópia ganha a sua e as sobras saem.
+  _repairOwned() {
+    for (const h of this.data.hosts) this._ownIdentity(h);
+    const used = new Set([...this.data.hosts.map((h) => h.identityId), ...this.data.folders.map((f) => f.defaultIdentityId)]);
+    this.data.identities = this.data.identities.filter((i) => !i.ownerHostId || this._host(i.ownerHostId) || used.has(i.id));
+  }
+
+  // se o host usa a senha particular de OUTRO host, passa a ter uma cópia própria
+  _ownIdentity(h) {
+    const i = h.identityId && this._identity(h.identityId);
+    if (!i || !i.ownerHostId || i.ownerHostId === h.id) return;
+    const mine = { ...i, id: uid(), ownerHostId: h.id };
+    this.data.identities.push(mine);
+    h.identityId = mine.id;
   }
 
   _save() { this.vault.save(); }
@@ -96,6 +114,7 @@ class Store {
       const removedHosts = new Set(this.data.hosts.filter((h) => ids.has(h.folderId)).map((h) => h.id));
       this.data.folders = this.data.folders.filter((x) => !ids.has(x.id));
       this.data.hosts = this.data.hosts.filter((h) => !removedHosts.has(h.id));
+      this.data.identities = this.data.identities.filter((i) => !removedHosts.has(i.ownerHostId)); // as senhas salvas nesses hosts saem junto
       this.data.hosts.forEach((h) => { if (removedHosts.has(h.jumpHostId)) h.jumpHostId = null; });
       this.data.folders.forEach((x) => { if (removedHosts.has(x.defaultJumpHostId)) x.defaultJumpHostId = null; });
     } else {
@@ -126,6 +145,7 @@ class Store {
       h.serial = { port: '', baud: 9600, dataBits: 8, parity: 'none', stopBits: 1, flow: 'none', ...(p.serial || {}) };
     }
     this.data.hosts.push(h);
+    this._ownIdentity(h); // cópia de host leva a própria senha
     this._save();
     return h;
   }
@@ -308,12 +328,19 @@ class Store {
     if (!obj || typeof obj !== 'object') throw new Error('Arquivo inválido');
     let added = 0;
     for (const coll of ['keys', 'identities', 'folders', 'hosts']) {
-      for (const item of obj[coll] || []) {
-        if (!item.id || this.data[coll].some((x) => x.id === item.id)) continue;
+      for (const item of Array.isArray(obj[coll]) ? obj[coll] : []) {
+        if (!item || typeof item.id !== 'string' || typeof item.name !== 'string' || this.data[coll].some((x) => x.id === item.id)) continue;
         this.data[coll].push(item);
         added++;
       }
     }
+    // pasta ou host cuja pasta não veio no arquivo ficaria invisível na lista: vai para a raiz
+    for (const f of this.data.folders) if (!f.parentId || !this._folder(f.parentId)) f.parentId = null;
+    for (const f of this.data.folders) { // pastas em círculo (arquivo editado à mão)
+      const seen = new Set();
+      for (let x = f; x; x = this._folder(x.parentId)) { if (seen.has(x.id)) { x.parentId = null; break; } seen.add(x.id); }
+    }
+    for (const h of this.data.hosts) if (!h.folderId || !this._folder(h.folderId)) h.folderId = null;
     this._save();
     return added;
   }

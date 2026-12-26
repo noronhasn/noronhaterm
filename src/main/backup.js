@@ -8,6 +8,9 @@ const { Vault } = require('../core/vault');
 const DEFAULTS = { enabled: false, folder: '', intervalMinutes: 360, keep: 20, lastAt: null, lastError: null, lastFiles: 0 };
 const MIN_INTERVAL = 1;
 const MAX_INTERVAL = 60 * 24 * 30; // 30 dias
+const DAY = 24 * 60 * 60 * 1000;
+const MAX_TIMER = 2 ** 31 - 1; // ~24,8 dias: acima disso o setInterval estoura e dispara sem parar
+const SOON = 5000; // backup atrasado: espera o app terminar de abrir
 
 function sanitize(c = {}) {
   const num = (v, min, max, def) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
@@ -86,18 +89,25 @@ function restoreVault({ src, dest, password, now = new Date() }) {
   }
   let saved = null;
   if (fs.existsSync(dest)) { saved = `${dest}.antes-${stamp(now)}`; fs.renameSync(dest, saved); }
-  fs.renameSync(tmp, dest);
+  try { fs.renameSync(tmp, dest); } catch (e) { // não deixa o usuário sem cofre: devolve o que estava
+    if (saved) { try { fs.renameSync(saved, dest); } catch { /* ignora */ } }
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignora */ }
+    throw e;
+  }
   return saved;
 }
 
 class BackupScheduler {
-  constructor({ configFile, vaultDir, onChange = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+  constructor({ configFile, vaultDir, onChange = () => {}, setIntervalFn = setInterval, clearIntervalFn = clearInterval, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
     this.configFile = configFile;
     this.vaultDir = vaultDir;
     this.onChange = onChange;
     this._set = setIntervalFn;
     this._clear = clearIntervalFn;
+    this._setT = setTimeoutFn;
+    this._clearT = clearTimeoutFn;
     this.timer = null;
+    this.first = null;
     this.cfg = loadConfig(configFile);
   }
 
@@ -106,11 +116,24 @@ class BackupScheduler {
   start() {
     this.stop();
     if (!this.cfg.enabled || !this.cfg.folder) return;
-    this.timer = this._set(() => { try { this.runNow(); } catch { /* erro já registrado */ } }, this.cfg.intervalMinutes * 60 * 1000);
+    const every = this.cfg.intervalMinutes * 60 * 1000;
+    const run = () => { try { this.runNow(); } catch { /* erro já registrado */ } };
+    const wait = () => { const last = Date.parse(this.cfg.lastAt || ''); return Number.isFinite(last) ? last + every - Date.now() : 0; }; // quanto falta para o próximo
+    const long = every > MAX_TIMER; // intervalo longo: confere uma vez por dia se já venceu
+    this.timer = this._set(() => { if (!long || wait() <= 0) run(); }, long ? DAY : every);
     if (this.timer && this.timer.unref) this.timer.unref();
+    // conta a partir do último backup, e não de quando o app abriu: quem abre o app por pouco tempo também tem backup
+    const left = Math.min(every, Math.max(SOON, wait()));
+    if (left < every && left <= MAX_TIMER) {
+      this.first = this._setT(() => { this.first = null; run(); }, left);
+      if (this.first && this.first.unref) this.first.unref();
+    }
   }
 
-  stop() { if (this.timer) { this._clear(this.timer); this.timer = null; } }
+  stop() {
+    if (this.timer) { this._clear(this.timer); this.timer = null; }
+    if (this.first) { this._clearT(this.first); this.first = null; }
+  }
 
   set(patch) {
     const next = sanitize({ ...this.cfg, ...patch });

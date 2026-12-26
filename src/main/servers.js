@@ -14,7 +14,8 @@ function jail(root, requested) {
   const rootReal = fs.realpathSync(root);
   const clean = String(requested || '').replace(/\0/g, '').replace(/\\/g, '/');
   const full = path.resolve(rootReal, '.' + path.posix.normalize('/' + clean));
-  const inside = (p) => p === rootReal || p.startsWith(rootReal + path.sep);
+  const prefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep; // raiz de um disco ("E:\") já termina com a barra
+  const inside = (p) => p === rootReal || p.startsWith(prefix);
   if (!inside(full)) return null;
   // segue links simbólicos: o alvo real (ou o da pasta pai, se o arquivo ainda não existe) tem de continuar dentro da raiz
   let probe = full;
@@ -90,6 +91,8 @@ class TftpServer extends EventEmitter {
       try { if (fs.existsSync(file) && !fs.statSync(file).isFile()) return reply(2, 'Acesso negado'); } catch { return reply(2, 'Acesso negado'); }
       if (!fs.existsSync(path.dirname(file))) return reply(2, 'Pasta de destino não existe');
     }
+    // o equipamento repete o pedido quando a primeira resposta demora: já estamos atendendo, não abre outra transferência no mesmo arquivo
+    if ([...this.transfers].some((x) => x.who === who && x.name === req.file)) return;
     const t = new TftpTransfer(this, op === OP.RRQ ? 'read' : 'write', file, req, rinfo);
     this.transfers.add(t);
     t.on('done', () => this.transfers.delete(t));
@@ -207,7 +210,7 @@ class TftpTransfer extends EventEmitter {
     try { if (this.fd !== undefined) fs.closeSync(this.fd); } catch { /* ignora */ }
     if (this.kind === 'write') {
       const part = this.file + '.nt-partial';
-      try { if (ok) fs.renameSync(part, this.file); else fs.rmSync(part, { force: true }); } catch { /* ignora */ }
+      try { if (ok) fs.renameSync(part, this.file); else fs.rmSync(part, { force: true }); } catch (e) { if (ok) { ok = false; why = 'não foi possível gravar o arquivo: ' + e.message; } }
     }
     const verb = this.kind === 'read' ? 'enviou para' : 'recebeu de';
     this.server.emit('log', ok ? `TFTP ${verb} ${this.who}: "${this.name}" (${this.bytes} bytes) OK` : `TFTP ${this.kind === 'read' ? 'envio para' : 'recebimento de'} ${this.who} "${this.name}" falhou: ${why}`);
@@ -230,9 +233,9 @@ function lsLine(name, st) {
 }
 
 class FtpServer extends EventEmitter {
-  constructor({ root, port = 21, allowWrite = false, user = '', password = '', anonymous = false, host = '0.0.0.0', pasvMin = 50000, pasvMax = 50100 }) {
+  constructor({ root, port = 21, allowWrite = false, user = '', password = '', anonymous = false, host = '0.0.0.0', pasvMin = 50000, pasvMax = 50100, idleMs = 5 * 60 * 1000 }) {
     super();
-    Object.assign(this, { root, port, allowWrite, user, password, anonymous, host, pasvMin, pasvMax });
+    Object.assign(this, { root, port, allowWrite, user, password, anonymous, host, pasvMin, pasvMax, idleMs });
     if (!anonymous && (!user || !password)) throw new Error('Defina usuário e senha do FTP (ou ligue o acesso anônimo)');
     this.srv = null;
     this.conns = new Set();
@@ -259,7 +262,7 @@ class FtpServer extends EventEmitter {
     let buf = '';
     const reply = (code, text) => { if (!sock.destroyed) sock.write(`${code} ${text}\r\n`); };
     const multi = (code, lines) => { sock.write(`${code}-${lines[0]}\r\n${lines.slice(1).map((l) => ' ' + l + '\r\n').join('')}${code} End\r\n`); };
-    sock.setTimeout(5 * 60 * 1000, () => { reply(421, 'Tempo esgotado'); sock.end(); });
+    sock.setTimeout(this.idleMs, () => { if (st.busy) return; reply(421, 'Tempo esgotado'); sock.end(); }); // transferindo, este canal fica mudo: não é ociosidade
     sock.on('close', () => { this.conns.delete(sock); this._closePasv(st); });
     sock.on('error', () => {});
     this.emit('log', `FTP conexão de ${peer}`);
@@ -284,13 +287,18 @@ class FtpServer extends EventEmitter {
       } else reject(new Error('sem conexão de dados'));
     });
 
-    const transfer = async (fn) => {
+    const transfer = async (fn) => { // devolve true se a transferência terminou inteira
       reply(150, 'Abrindo conexão de dados');
-      let d;
-      try { d = await openData(); } catch { return reply(425, 'Não foi possível abrir a conexão de dados'); }
-      d.setTimeout(60000, () => d.destroy());
-      try { await fn(d); reply(226, 'Transferência concluída'); } catch (e) { try { d.destroy(); } catch { /* ignora */ } reply(e.ftpCode || 451, e.message || 'Erro na transferência'); }
+      st.busy = true;
+      try {
+        let d;
+        try { d = await openData(); } catch { reply(425, 'Não foi possível abrir a conexão de dados'); return false; }
+        d.on('error', () => {});
+        d.setTimeout(60000, () => d.destroy());
+        try { await fn(d); reply(226, 'Transferência concluída'); return true; } catch (e) { try { d.destroy(); } catch { /* ignora */ } reply(e.ftpCode || 451, e.message || 'Erro na transferência'); return false; }
+      } finally { st.busy = false; sock.setTimeout(this.idleMs); }
     };
+    const cut = () => Object.assign(new Error('Transferência interrompida'), { ftpCode: 426 });
 
     const handlers = {
       USER: (a) => {
@@ -372,14 +380,14 @@ class FtpServer extends EventEmitter {
         try { ok = !!p && fs.statSync(p).isFile(); } catch { /* ignora */ }
         if (!ok) return reply(550, 'Arquivo não encontrado');
         let bytes = 0;
-        await transfer((d) => new Promise((res, rej) => {
+        const ok2 = await transfer((d) => new Promise((res, rej) => {
           const rs = fs.createReadStream(p);
           rs.on('data', (c) => { bytes += c.length; });
           rs.on('error', rej); d.on('error', rej);
-          d.on('close', () => res());
+          d.on('close', () => { if (rs.readableEnded) res(); else { rs.destroy(); rej(cut()); } });
           rs.pipe(d);
         }));
-        this.emit('log', `FTP ${peer} baixou ${virt(a)} (${bytes} bytes)`);
+        this.emit('log', `FTP ${peer} baixou ${virt(a)} (${bytes} bytes)${ok2 ? '' : ' — INTERROMPIDO'}`);
       },
       STOR: async (a) => {
         if (needAuth() || needWrite()) return;
@@ -388,15 +396,19 @@ class FtpServer extends EventEmitter {
         try { if (fs.existsSync(p) && !fs.statSync(p).isFile()) return reply(550, 'Destino inválido'); } catch { return reply(550, 'Destino inválido'); }
         const part = p + '.nt-partial';
         let bytes = 0;
-        await transfer((d) => new Promise((res, rej) => {
+        const ok2 = await transfer((d) => new Promise((res, rej) => {
           const ws = fs.createWriteStream(part);
+          let err = null;
+          const abort = (e) => { if (!err) { err = e; ws.destroy(); } };
           d.on('data', (c) => { bytes += c.length; });
-          ws.on('error', (e) => { try { fs.rmSync(part, { force: true }); } catch { /* ignora */ } rej(e); });
-          d.on('error', (e) => { ws.destroy(); try { fs.rmSync(part, { force: true }); } catch { /* ignora */ } rej(e); });
+          ws.on('error', abort);
+          ws.on('close', () => { if (err) { try { fs.rmSync(part, { force: true }); } catch { /* ignora */ } rej(err); } }); // só dá para apagar depois de fechado
+          d.on('error', abort);
+          d.on('close', () => { if (!d.readableEnded) abort(cut()); }); // caiu sem terminar: não deixa arquivo pela metade nem trava o comando
           ws.on('finish', () => { try { fs.renameSync(part, p); res(); } catch (e) { rej(e); } });
           d.pipe(ws);
         }));
-        this.emit('log', `FTP ${peer} enviou ${virt(a)} (${bytes} bytes)`);
+        this.emit('log', `FTP ${peer} enviou ${virt(a)} (${bytes} bytes)${ok2 ? '' : ' — INTERROMPIDO, arquivo descartado'}`);
       },
       SIZE: (a) => {
         if (needAuth()) return;

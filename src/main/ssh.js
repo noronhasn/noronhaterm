@@ -5,6 +5,7 @@ const net = require('net');
 require('./dhfix').install(); // antes de qualquer require('ssh2'): ver dhfix.js
 const crypto = require('crypto');
 const posix = require('path').posix;
+const { viaTemp } = require('./download');
 
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const fpOf = (key) => 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
@@ -28,12 +29,15 @@ function algorithmsFor(hop) {
   return out;
 }
 
-const SIG_FAIL = /signature verification failed|handshake failed/i;
+// falha na assinatura da chave de host (vale tentar outro algoritmo). "no matching ..." não entra: aí não há o que tentar
+const isSigFail = (e) => { const m = String((e && e.message) || e); return /signature verification failed|handshake failed/i.test(m) && !/no matching/i.test(m); };
+const LEGACY_HOSTKEYS = ['ssh-rsa', 'ssh-dss'];
+const CONNECT_TIMEOUT = 25000; // não conta o tempo em que o app espera uma resposta do usuário
 const HOSTKEY_FALLBACKS = [['ssh-rsa'], ['rsa-sha2-256', 'rsa-sha2-512'], ['ecdsa-sha2-nistp256'], ['ssh-ed25519'], ['ssh-dss']];
 
 function explainError(e, hop) {
   const m = String((e && e.message) || e);
-  if (/no matching (key exchange|host key|cipher|mac)/i.test(m)) {
+  if (/no matching (key exchange|host key|(?:[CS]->[CS] )?(?:cipher|mac))/i.test(m)) {
     return new Error(hop.legacyAlgorithms === false
       ? `${m}. Edite o host e marque “Permitir algoritmos antigos”.`
       : `${m}. O equipamento exige um algoritmo que o app não suporta.`);
@@ -74,6 +78,7 @@ function socks5(sock, conn) {
       else if (r[3] === 3) { host = r.subarray(5, 5 + r[4]).toString(); off = 5 + r[4]; }
       else if (r[3] === 4) { const g6 = []; for (let i = 0; i < 16; i += 2) g6.push(r.readUInt16BE(4 + i).toString(16)); host = g6.join(':'); off = 20; }
       else return fail(8);
+      if (r.length < off + 2) return fail(1);
       const port = r.readUInt16BE(off);
       conn.forwardOut(sock.remoteAddress || '127.0.0.1', sock.remotePort || 0, host, port, (err, stream) => {
         if (err) return fail(5);
@@ -103,31 +108,32 @@ class SshSession {
   }
 
   async start() {
-    const { Client } = require('ssh2');
-    this.Client = Client;
-    const chain = [...(this.host.jumpChain || []), this.host];
-    let sock;
-    for (let i = 0; i < chain.length; i++) {
-      const hop = chain[i];
-      this.onStatus(`${i < chain.length - 1 ? 'Jump host' : 'Conectando'}: ${hop.address}:${hop.port || 22}...`);
-      let client = new Client();
-      this.clients.push(client);
-      const used = await this._connect(client, hop, sock);
-      if (used !== client) this.clients[this.clients.length - 1] = used;
-      client = used;
-      client.on('error', (e) => this.onStatus('Erro: ' + e.message));
-      client.on('close', () => this._finish('Conexão encerrada'));
-      if (i < chain.length - 1) {
-        const next = chain[i + 1];
-        sock = await new Promise((res, rej) => client.forwardOut('127.0.0.1', 0, normalizeAddress(next.address), next.port || 22, (e, s) => (e ? rej(e) : res(s))));
-      }
-    }
-    this.conn = this.clients[this.clients.length - 1];
+    this.conn = await this._connectChain();
     this._startForwards();
     await this._openShell();
   }
 
-  async _connect(client, hop, sock) {
+  _checkOpen() { if (this.closed) throw new Error('Conexão cancelada'); }
+
+  // Conecta salto a salto (jump hosts) até o host final e devolve o cliente dele.
+  async _connectChain() {
+    const chain = [...(this.host.jumpChain || []), this.host];
+    let prev = null;
+    for (let i = 0; i < chain.length; i++) {
+      const hop = chain[i];
+      this.onStatus(`${i < chain.length - 1 ? 'Jump host' : 'Conectando'}: ${hop.address}:${hop.port || 22}...`);
+      const via = prev;
+      // cada tentativa precisa de um canal novo: o anterior morre junto com a tentativa que falhou
+      const openSock = via && (() => new Promise((res, rej) => via.forwardOut('127.0.0.1', 0, normalizeAddress(hop.address), hop.port || 22, (e, s) => (e ? rej(e) : res(s)))));
+      const client = await this._connect(hop, openSock);
+      client.on('error', (e) => { if (!this.closed) this.onStatus('Erro: ' + e.message); });
+      client.on('close', () => this._finish('Conexão encerrada'));
+      prev = client;
+    }
+    return prev;
+  }
+
+  async _connect(hop, openSock) {
     let id = hop.identity;
     if (!id || !id.username) { // host salvo só com nome + IP: pergunta usuário e senha na hora de conectar
       const user = await this.prompt(`Conectar em ${hop.name || hop.address}`, 'Usuário', false);
@@ -135,10 +141,10 @@ class SshSession {
       id = { ...(id || {}), username: String(user).trim(), useAgent: false };
     }
     const cfg = {
-      host: normalizeAddress(hop.address), port: hop.port || 22, username: id.username, sock,
-      readyTimeout: 25000, keepaliveInterval: 20000, keepaliveCountMax: 1000000, // MikroTik não responde ao keepalive do SSH: não derrubar por isso
+      host: normalizeAddress(hop.address), port: hop.port || 22, username: id.username,
+      readyTimeout: 0, // o limite de tempo é nosso (ver _attempt): o do ssh2 continua correndo enquanto o usuário lê o aviso
+      keepaliveInterval: 20000, keepaliveCountMax: 1000000, // MikroTik não responde ao keepalive do SSH: não derrubar por isso
       tryKeyboard: true,
-      hostVerifier: (key, cb) => this._verifyHostKey(hop, key).then(cb, () => cb(false)),
     };
     if (id.privateKey) { cfg.privateKey = id.privateKey; if (id.passphrase) cfg.passphrase = id.passphrase; }
     if (id.password) cfg.password = id.password;
@@ -150,29 +156,77 @@ class SshSession {
       if (pw === null) throw new Error('Conexão cancelada');
       cfg.password = pw;
     }
-    const attempt = (cl, c) => new Promise((resolve, reject) => {
-      cl.once('ready', resolve);
-      cl.once('error', (e) => reject(e));
-      cl.on('keyboard-interactive', (name, instr, lang, prompts, finish) => {
-        finish(prompts.map(() => c.password || ''));
-      });
-      cl.connect(c);
-    });
     try {
-      await attempt(client, cfg);
-      return client;
+      return await this._attempt(hop, cfg, openSock);
     } catch (e) {
-      if (!SIG_FAIL.test(String((e && e.message) || e))) throw explainError(e, hop);
+      if (!isSigFail(e)) throw explainError(e, hop);
       // alguns equipamentos falham na assinatura da chave de host com o algoritmo preferido: tenta os outros um a um
       let last = e;
       for (const hk of HOSTKEY_FALLBACKS) {
-        try { client.end(); } catch { /* ignora */ }
-        const cl = new this.Client();
-        const c2 = { ...cfg, algorithms: { ...(cfg.algorithms || {}), serverHostKey: hk } };
-        try { await attempt(cl, c2); return cl; } catch (e2) { last = e2; try { cl.end(); } catch { /* ignora */ } client = cl; }
+        if (hop.legacyAlgorithms === false && LEGACY_HOSTKEYS.includes(hk[0])) continue; // o host pediu para não usar os antigos
+        try {
+          return await this._attempt(hop, { ...cfg, algorithms: { ...(cfg.algorithms || {}), serverHostKey: hk } }, openSock);
+        } catch (e2) {
+          last = e2;
+          if (e2.userDenied || this.closed) break;
+        }
       }
       throw explainError(last, hop);
     }
+  }
+
+  // Uma tentativa de conexão. Sempre termina: conecta, ou falha com o motivo (erro, queda, tempo esgotado ou recusa do usuário).
+  async _attempt(hop, cfg, openSock) {
+    this._checkOpen();
+    const { Client } = require('ssh2');
+    const sock = openSock ? await openSock() : undefined;
+    this._checkOpen();
+    const cl = new Client();
+    this.clients.push(cl);
+    await new Promise((resolve, reject) => {
+      let timer = null;
+      let settled = false;
+      const done = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); fn(v); };
+      const fail = (e) => { if (settled) return; done(reject, e); try { cl.end(); } catch { /* ignora */ } };
+      const arm = () => {
+        clearTimeout(timer);
+        if (!settled) timer = setTimeout(() => { fail(new Error('Tempo esgotado: o equipamento não respondeu')); try { cl.destroy(); } catch { /* ignora */ } }, CONNECT_TIMEOUT);
+      };
+      const waitUser = async (fn) => { clearTimeout(timer); try { return await fn(); } finally { arm(); } };
+
+      cl.once('ready', () => done(resolve));
+      cl.on('error', fail);
+      cl.once('close', () => fail(new Error('O equipamento encerrou a conexão antes de concluir o login')));
+
+      // ATENÇÃO: hostVerifier não pode devolver nada. O ssh2 trata qualquer retorno diferente de undefined (até uma
+      // promessa) como resposta imediata, e aceitaria a chave sem esperar o usuário.
+      cfg.hostVerifier = (key, cb) => {
+        waitUser(() => this._verifyHostKey(hop, key)).catch(() => false).then((ok) => {
+          if (ok !== true) fail(Object.assign(new Error('Conexão cancelada: a chave do servidor não foi aceita'), { userDenied: true }));
+          cb(ok === true);
+        });
+      };
+
+      // o servidor faz as perguntas: a senha salva responde a primeira pergunta de senha; código do autenticador e o resto vão para a tela
+      let usedPassword = false;
+      cl.on('keyboard-interactive', (name, instr, lang, prompts, finish) => {
+        (async () => {
+          const out = [];
+          for (const p of prompts) {
+            const text = String(p.prompt || '');
+            const asksPassword = /passw|senha|contrase/i.test(text) ? !/one.?time|otp/i.test(text) : !p.echo && !/code|c[oó]digo|token|otp|verif|2fa|factor|pin\b/i.test(text);
+            if (asksPassword && typeof cfg.password === 'string' && !usedPassword) { usedPassword = true; out.push(cfg.password); continue; }
+            const v = await waitUser(() => this.prompt(`${cfg.username}@${hop.address}`, text.trim() || 'Resposta', !p.echo));
+            if (v === null || v === undefined) throw new Error('Conexão cancelada');
+            out.push(v);
+          }
+          finish(out);
+        })().catch(fail);
+      });
+      arm();
+      cl.connect({ ...cfg, sock });
+    }).catch((e) => { try { cl.end(); } catch { /* ignora */ } throw e; });
+    return cl;
   }
 
   async _verifyHostKey(hop, key) {
@@ -191,6 +245,7 @@ class SshSession {
       const f = typeof line === 'string' ? parseForward(line) : line;
       if (!f) { this.onStatus(`Túnel ignorado (formato inválido): ${line}`); continue; }
       const srv = net.createServer((s) => {
+        s.on('error', () => {}); // o programa local pode desistir antes de o túnel abrir
         if (f.type === 'dynamic') return socks5(s, this.conn);
         this.conn.forwardOut(s.remoteAddress || '127.0.0.1', s.remotePort || 0, f.destHost, f.destPort, (err, stream) => {
           if (err) return s.destroy();
@@ -215,7 +270,7 @@ class SshSession {
         stream.stderr.on('data', (d) => this.onData(d));
         stream.on('close', () => this._finish('Sessão encerrada'));
         this.onStatus('Conectado');
-        (this.host.startupCommands || []).forEach((c, i) => setTimeout(() => this.write(c + '\n'), 250 * (i + 1)));
+        (this.host.startupCommands || []).forEach((c, i) => setTimeout(() => this.write(c + '\r'), 250 * (i + 1)));
         resolve();
       });
     });
@@ -227,7 +282,11 @@ class SshSession {
   // ---- SFTP (reaproveita a conexão da sessão) ----
   _sftp() {
     if (!this._sftpP) {
-      this._sftpP = new Promise((res, rej) => this.conn.sftp((e, s) => (e ? rej(e) : res(s))));
+      this._sftpP = new Promise((res, rej) => this.conn.sftp((e, s) => {
+        if (e) return rej(e);
+        s.on('close', () => { this._sftpP = null; }); // o equipamento fechou o canal: a próxima operação abre outro
+        res(s);
+      }));
       this._sftpP.catch(() => { this._sftpP = null; });
     }
     return this._sftpP;
@@ -237,16 +296,21 @@ class SshSession {
     const sftp = await this._sftp();
     const abs = await new Promise((res, rej) => sftp.realpath(dir || '.', (e, p) => (e ? rej(e) : res(p))));
     const list = await new Promise((res, rej) => sftp.readdir(abs, (e, l) => (e ? rej(e) : res(l))));
+    const kind = (a) => a.mode & 0o170000;
+    // atalho (link simbólico): olha para onde ele aponta, senão não dá para entrar em pastas como /bin ou /var/run
+    await Promise.all(list.filter((i) => kind(i.attrs) === 0o120000).map((i) => new Promise((res) => {
+      sftp.stat(posix.join(abs, i.filename), (e, a) => { if (!e) i.attrs = a; res(); });
+    })));
     const items = list.map((i) => ({
       name: i.filename, size: i.attrs.size, mtime: i.attrs.mtime * 1000,
-      isDir: (i.attrs.mode & 0o170000) === 0o040000,
+      isDir: kind(i.attrs) === 0o040000,
     })).sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
     return { path: abs, items };
   }
 
   async sftpDownload(remote, local) {
     const sftp = await this._sftp();
-    await new Promise((res, rej) => sftp.fastGet(remote, local, (e) => (e ? rej(e) : res())));
+    await viaTemp(local, (tmp) => new Promise((res, rej) => sftp.fastGet(remote, tmp, (e) => (e ? rej(e) : res()))));
   }
 
   async sftpUpload(local, remoteDir) {
@@ -261,7 +325,7 @@ class SshSession {
 
   async scpDownload(remote, local) {
     const scp = require('./scp');
-    return scp.download(await this._exec(`scp -f ${scp.shq(remote)}`), local);
+    return viaTemp(local, async (tmp) => scp.download(await this._exec(`scp -f ${scp.shq(remote)}`), tmp));
   }
 
   async scpUpload(local, remote) {
@@ -273,8 +337,9 @@ class SshSession {
   // ssh-copy-id embutido: instala a chave pública em ~/.ssh/authorized_keys
   async installPublicKey(publicKey) {
     const line = String(publicKey).trim();
+    // se o arquivo não termina em quebra de linha, a chave nova grudaria na última: põe a quebra antes
     if (!/^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+) [A-Za-z0-9+/=]+( [A-Za-z0-9@._+-]*)?$/.test(line)) throw new Error('Chave pública inválida');
-    const cmd = `umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF ${quote(line)} ~/.ssh/authorized_keys || echo ${quote(line)} >> ~/.ssh/authorized_keys`;
+    const cmd = `umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF ${quote(line)} ~/.ssh/authorized_keys || { [ -z "$(tail -c 1 ~/.ssh/authorized_keys)" ] || echo >> ~/.ssh/authorized_keys; echo ${quote(line)} >> ~/.ssh/authorized_keys; }`;
     return new Promise((res, rej) => this.conn.exec(cmd, (e, st) => {
       if (e) return rej(e);
       let err = '';
@@ -298,20 +363,7 @@ class SshSession {
 // Conexão curta (sem shell) apenas para instalar a chave: reaproveita o mesmo caminho de autenticação.
 async function connectOnly(opts) {
   const s = new SshSession({ ...opts, onData() {}, onClose() {}, onStatus() {} });
-  const { Client } = require('ssh2');
-  s.Client = Client;
-  const chain = [...(opts.host.jumpChain || []), opts.host];
-  let sock;
-  for (let i = 0; i < chain.length; i++) {
-    const c = new Client();
-    s.clients.push(c);
-    await s._connect(c, chain[i], sock);
-    if (i < chain.length - 1) {
-      const n = chain[i + 1];
-      sock = await new Promise((res, rej) => c.forwardOut('127.0.0.1', 0, normalizeAddress(n.address), n.port || 22, (e, st) => (e ? rej(e) : res(st))));
-    }
-  }
-  s.conn = s.clients[s.clients.length - 1];
+  try { s.conn = await s._connectChain(); } catch (e) { s.close(); throw e; }
   return s;
 }
 

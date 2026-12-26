@@ -92,6 +92,7 @@ class TelnetSession {
 
   start() {
     return new Promise((resolve, reject) => {
+      let connected = false;
       const sock = net.connect({ host: normalizeAddress(this.host.address), port: this.host.port || 23 });
       this.sock = sock;
       sock.setKeepAlive(true, 15000);
@@ -107,6 +108,7 @@ class TelnetSession {
       });
       this.parser.onNaws = () => this._sendNaws();
       sock.once('connect', () => {
+        connected = true;
         sock.setTimeout(0);
         this.onStatus(`Telnet conectado a ${this.host.address}:${this.host.port || 23}`);
         resolve();
@@ -114,14 +116,16 @@ class TelnetSession {
       });
       sock.on('data', (d) => this.parser.feed(d));
       sock.on('timeout', () => { sock.destroy(new Error('Tempo esgotado ao conectar')); });
-      sock.on('error', (e) => { if (!this.closed) reject(e); else this.onStatus(e.message); });
-      sock.on('close', () => { if (!this.closed) { this.closed = true; this.onClose('Conexão encerrada'); } });
+      sock.on('error', (e) => { if (!connected) reject(e); else if (!this.closed) this.onStatus('Erro: ' + e.message); });
+      sock.on('close', () => { if (!connected) reject(new Error('Conexão cancelada')); if (!this.closed) { this.closed = true; this.onClose('Conexão encerrada'); } });
     });
   }
 
   _sendNaws() {
-    const b = Buffer.from([IAC, SB, OPT_NAWS, this.cols >> 8, this.cols & 255, this.rows >> 8, this.rows & 255, IAC, SE]);
-    this.sock.write(b);
+    if (!this.sock || this.sock.destroyed) return;
+    // 255 dentro do tamanho (ex.: terminal com 255 colunas) precisa ir dobrado, senão o equipamento lê como comando
+    const size = escapeIac(Buffer.from([this.cols >> 8, this.cols & 255, this.rows >> 8, this.rows & 255]));
+    this.sock.write(Buffer.concat([Buffer.from([IAC, SB, OPT_NAWS]), size, Buffer.from([IAC, SE])]));
   }
 
   write(data) {

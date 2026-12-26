@@ -18,6 +18,7 @@ button {
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; }
 button.danger { color: var(--danger); }
+button.busy { opacity: .6; cursor: progress; }
 button.link { background: none; border: none; color: var(--accent); padding: 4px; }
 button.on { background: #5b2430; border-color: var(--danger); color: #ffb4ae; }
 .muted { color: var(--muted); }
@@ -68,6 +69,18 @@ button.on { background: #5b2430; border-color: var(--danger); color: #ffb4ae; }
 .tab .x { color: var(--muted); padding: 0 3px; }
 .tab .x:hover { color: var(--danger); }
 .quick { width: 250px; flex: none; }
+/* janela não muito larga: os botões ocupavam a linha toda e as abas ficavam espremidas; aqui elas ganham uma linha própria */
+@media (max-width: 1500px) {
+  .topbar { flex-wrap: wrap; }
+  .tabs { order: 3; flex: 1 1 100%; }
+  .tabs:empty { display: none; }
+  .quick { flex: 1 1 200px; }
+}
+/* barras de rolagem discretas (as padrão do Windows são brancas e destoam do tema escuro) */
+::-webkit-scrollbar { width: 10px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(139, 146, 161, .35); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(139, 146, 161, .6); }
 .terms { flex: 1; position: relative; min-height: 0; background: #0d0f13; }
 .tabview { position: absolute; inset: 0; display: none; }
 .tabview.active { display: flex; }

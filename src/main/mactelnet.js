@@ -72,7 +72,7 @@ class MacTelnetSession {
     if (!user && this.prompt) user = await this.prompt('MAC-Telnet', 'Usuário em ' + this.host.address, false);
     if (!user) throw new Error('Conexão cancelada');
     if (!pass && this.prompt) pass = await this.prompt('MAC-Telnet', 'Senha de ' + user, true);
-    if (pass == null) throw new Error('Conexão cancelada');
+    if (pass == null || this.closed) throw new Error('Conexão cancelada');
     this.user = String(user); this.pass = String(pass);
     const list = this.ifaces();
     if (!list.length) throw new Error('Nenhuma placa de rede IPv4 encontrada');
@@ -176,14 +176,19 @@ class MacTelnetSession {
   }
   resize() { /* o protocolo só informa o tamanho no início */ }
 
-  _end(reason) { if (this.closed) return; this._cleanup(); this.onClose(reason || 'Encerrado'); }
+  _end(reason) {
+    if (this.closed) return;
+    this._cleanup();
+    if (this.fail) { const f = this.fail; this.fail = null; this.ready = null; f(new Error(reason || 'Encerrado')); return; } // ainda conectando: start() falha com o motivo
+    this.onClose(reason || 'Encerrado');
+  }
   _cleanup() {
     const was = this.closed; this.closed = true;
     clearTimeout(this.rt); clearTimeout(this.startTimer); clearInterval(this.ka); clearInterval(this.askTimer);
     if (this.chosen && !was) this._sendRaw(this.chosen, header(PT.END, this.chosen.src, this.dst, this.key, this.out));
     if (this.sock) { try { this.sock.close(); } catch { /* ignora */ } this.sock = null; }
   }
-  close() { this._cleanup(); }
+  close() { const f = this.fail; this.fail = null; this.ready = null; this._cleanup(); if (f) f(new Error('Conexão cancelada')); }
 }
 
 module.exports = { MacTelnetSession, parse, header, control, passwordHash, validMac, interfaces, PT, CP, PORT };

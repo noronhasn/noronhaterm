@@ -2,7 +2,7 @@
 // SCP (cópia de arquivo por SSH) para equipamentos que não têm SFTP. Funciona sobre um canal `exec` já aberto
 // ("scp -t <destino>" para enviar, "scp -f <origem>" para baixar). O SCP não lista pastas: é preciso saber o caminho.
 const fs = require('fs');
-const { once } = require('events');
+const { finished } = require('stream/promises');
 const path = require('path');
 
 // entre aspas simples para o shell remoto
@@ -61,12 +61,22 @@ class Reader {
       const chunk = this.buf.subarray(0, take);
       this.buf = this.buf.subarray(take);
       left -= take;
-      if (!sink.write(chunk)) await once(sink, 'drain');
+      if (!sink.write(chunk)) await drained(sink);
     }
   }
 }
 
-async function send(stream, data) { if (!stream.write(data)) await once(stream, 'drain'); }
+// espera o destino esvaziar; se ele fechar no meio (queda, disco cheio), falha em vez de esperar para sempre
+function drained(s) {
+  return new Promise((resolve, reject) => {
+    const off = () => { s.removeListener('drain', ok); s.removeListener('close', bad); s.removeListener('error', bad); };
+    const ok = () => { off(); resolve(); };
+    const bad = (e) => { off(); reject(e instanceof Error ? e : new Error('A conexão caiu no meio da transferência')); };
+    s.on('drain', ok); s.on('close', bad); s.on('error', bad);
+  });
+}
+
+async function send(stream, data) { if (!stream.write(data)) await drained(stream); }
 
 // stream = canal de "scp -t <remote>"
 async function upload(stream, localFile) {
@@ -98,10 +108,14 @@ async function download(stream, localFile) {
     const size = Number(m[2]);
     await send(stream, Buffer.from([0]));
     const out = fs.createWriteStream(localFile);
+    const saved = finished(out); // rejeita se o disco falhar
+    saved.catch(() => {});
     try {
       await r.copy(size, out);
       await r.ack();
-    } finally { out.end(); await once(out, 'close').catch(() => {}); }
+    } catch (e) { out.destroy(); await saved.catch(() => {}); throw e; }
+    out.end();
+    await saved;
     await send(stream, Buffer.from([0]));
     stream.end();
     return size;

@@ -73,7 +73,11 @@ class SessionLog {
 
   _write(s) {
     if (this.fd == null) return;
-    try { fs.writeSync(this.fd, s); } catch (e) { this.error = e.message; this.close(); }
+    try { fs.writeSync(this.fd, s); } catch (e) { // disco cheio, pendrive retirado…: para de gravar (sem chamar close(), que tentaria escrever de novo)
+      this.error = e.message;
+      const fd = this.fd; this.fd = null;
+      try { fs.closeSync(fd); } catch { /* ignora */ }
+    }
   }
 
   write(chunk) {
@@ -90,6 +94,7 @@ class SessionLog {
     const t = this.timestamps ? `[${clock(this.now())}] ` : '';
     if (left) this._write(t + left + '\n');
     this._write(`# sessão encerrada em ${this.now().toISOString()}${reason ? ' — ' + reason : ''}\n`);
+    if (this.fd == null) return; // a gravação acima falhou e já fechou
     try { fs.closeSync(this.fd); } catch { /* ignora */ }
     this.fd = null;
   }

@@ -50,7 +50,12 @@ function listShells({ platform = process.platform, env = process.env, have = () 
 const realHave = (c) => { try { return spawnSync(process.platform === 'win32' ? 'where' : 'which', [c], { stdio: 'ignore', windowsHide: true }).status === 0; } catch { return false; } };
 const realExists = (f) => { try { return require('fs').existsSync(f); } catch { return false; } };
 const realRun = (c, a) => { try { const r = spawnSync(c, a, { windowsHide: true, timeout: 4000 }); return r.stdout ? r.stdout.toString('utf16le') : ''; } catch { return ''; } };
-const availableShells = () => listShells({ have: realHave, exists: realExists, run: realRun });
+// procurar os terminais roda programas (where, wsl) e congela o app por um instante: guarda a lista por 1 minuto
+let shellCache = null;
+function availableShells(now = Date.now()) {
+  if (!shellCache || now - shellCache.at > 60000) shellCache = { at: now, list: listShells({ have: realHave, exists: realExists, run: realRun }) };
+  return shellCache.list;
+}
 
 // só aceita um terminal que está na lista (nunca um comando livre vindo da tela)
 function resolveShell(id) {

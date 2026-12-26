@@ -5,6 +5,8 @@ const net = require('net');
 const fs = require('fs');
 const { once } = require('events');
 const path = require('path');
+const { normalizeAddress } = require('./netutil');
+const { viaTemp } = require('./download');
 
 const clean = (s) => String(s).replace(/[\r\n]/g, ''); // nunca deixa quebra de linha entrar num comando
 
@@ -45,18 +47,27 @@ function parseMlsd(text) {
 }
 
 class FtpClient {
-  constructor() { this.buf = ''; this.waiters = []; this.closed = false; }
+  constructor() { this.buf = ''; this.waiters = []; this.closed = false; this.tail = Promise.resolve(); }
+
+  // uma operação por vez: o FTP responde em ordem, e duas ao mesmo tempo trocariam as respostas
+  _queue(fn) { const p = this.tail.then(fn); this.tail = p.catch(() => {}); return p; }
 
   async connect({ host, port = 21, user = 'anonymous', password = 'anonymous@', timeoutMs = 15000 }) {
-    this.host = host;
+    this.host = normalizeAddress(host);
     this.timeoutMs = timeoutMs;
-    this.sock = net.connect({ host, port });
-    this.sock.setTimeout(timeoutMs * 4, () => this.sock.destroy(new Error('Tempo esgotado')));
+    this.sock = net.connect({ host: this.host, port });
+    // sem limite de ociosidade aqui: durante uma transferência este canal fica mudo, e o limite derrubava arquivos que demoram
+    // mais de 1 minuto (e a janela parada). Quem controla a demora é _reply() e o canal de dados.
+    this.sock.setKeepAlive(true, 30000);
     this.sock.setEncoding('utf8');
     this.sock.on('data', (d) => { this.buf += d; this._wake(); });
     const end = () => { this.closed = true; this._wake(); };
     this.sock.on('close', end);
     this.sock.on('error', (e) => { this.err = e; end(); });
+    try { return await this._login(user, password); } catch (e) { this.close(); throw e; }
+  }
+
+  async _login(user, password) {
     const hello = await this._reply();
     if (hello.code !== 220) throw new Error('Servidor FTP recusou: ' + hello.text);
     let r = await this.cmd('USER ' + clean(user));
@@ -69,12 +80,14 @@ class FtpClient {
   _wake() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); }
 
   _take() { // tira uma resposta completa do buffer (aceita respostas de várias linhas "123-...")
-    const lines = this.buf.split('\r\n');
+    const lines = this.buf.split('\n').map((l) => l.replace(/\r$/, ''));
+    let multi = null; // resposta "220-..." só termina na linha "220 " (o mesmo código)
     for (let i = 0; i < lines.length - 1; i++) {
       const m = /^(\d{3})([ -])/.exec(lines[i]);
-      if (m && m[2] === ' ') {
+      if (m && m[2] === '-' && !multi) multi = m[1];
+      if (m && m[2] === ' ' && (!multi || multi === m[1])) {
         const text = lines.slice(0, i + 1).join('\n');
-        this.buf = lines.slice(i + 1).join('\r\n');
+        this.buf = lines.slice(i + 1).join('\n');
         return { code: Number(m[1]), text: text.replace(/^\d{3}[ -]/gm, '') };
       }
     }
@@ -114,12 +127,17 @@ class FtpClient {
     d.setTimeout(this.timeoutMs * 4, () => d.destroy(new Error('Tempo esgotado na transferência')));
     d.on('error', () => {});
     await once(d, 'connect');
-    let r;
+    let accepted = false;
     try {
-      r = await this.cmd(command);
+      const r = await this.cmd(command);
       if (r.code >= 400) throw new Error(r.text || 'Erro do servidor FTP');
+      accepted = true;
       await use(d);
-    } catch (e) { d.destroy(); throw e; }
+    } catch (e) {
+      d.destroy();
+      if (accepted) await this._reply().catch(() => {}); // consome a resposta final, senão ela viraria a resposta do próximo comando
+      throw e;
+    }
     const end = await this._reply();
     if (end.code >= 400) throw new Error(end.text || 'Transferência falhou');
   }
@@ -130,7 +148,9 @@ class FtpClient {
     return m ? m[1].replace(/""/g, '"') : '/';
   }
 
-  async list(dir) {
+  list(dir) { return this._queue(() => this._list(dir)); }
+
+  async _list(dir) {
     if (dir && dir !== '.') {
       const r = await this.cmd('CWD ' + clean(dir));
       if (r.code >= 400) throw new Error(r.text || 'Pasta não encontrada');
@@ -144,14 +164,19 @@ class FtpClient {
     return { path: abs, items };
   }
 
-  async download(remote, local) {
-    const out = fs.createWriteStream(local);
-    try {
-      await this._transfer('RETR ' + clean(remote), (d) => new Promise((res, rej) => { d.pipe(out); out.on('finish', res); out.on('error', rej); d.on('error', rej); }));
-    } finally { out.destroy(); }
+  download(remote, local) {
+    return this._queue(() => viaTemp(local, async (tmp) => {
+      const out = fs.createWriteStream(tmp);
+      const closed = new Promise((r) => { out.on('close', r); });
+      try {
+        await this._transfer('RETR ' + clean(remote), (d) => new Promise((res, rej) => { d.pipe(out); out.on('finish', res); out.on('error', rej); d.on('error', rej); }));
+      } finally { out.destroy(); await closed; } // no Windows só dá para renomear depois de fechado
+    }));
   }
 
-  async upload(local, remoteDir) {
+  upload(local, remoteDir) { return this._queue(() => this._upload(local, remoteDir)); }
+
+  async _upload(local, remoteDir) {
     const dest = (remoteDir === '/' ? '' : remoteDir) + '/' + path.basename(local);
     await this._transfer('STOR ' + clean(dest), (d) => new Promise((res, rej) => {
       const src = fs.createReadStream(local);

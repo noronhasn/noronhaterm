@@ -42,6 +42,7 @@ class SerialSession {
             : '';
           return reject(new Error(`Não foi possível abrir ${opts.path}: ${err.message}${dica}`));
         }
+        if (this.closed) { this.port.close(); return reject(new Error('Conexão cancelada')); } // aba fechada enquanto a porta abria: não deixa a porta presa
         this.onStatus(`${opts.path} aberta a ${opts.baudRate} ${opts.dataBits}${opts.parity[0].toUpperCase()}${opts.stopBits}`);
         (this.host.startupCommands || []).forEach((c, i) => setTimeout(() => this.write(c + '\r'), 300 * (i + 1)));
         resolve();

@@ -9,7 +9,13 @@ const api = window.api;
 const $ = (s, r = document) => r.querySelector(s);
 
 // qualquer erro vira texto visível na tela de bloqueio (e no terminal do app)
-const showFatal = (msg) => { const el = document.getElementById('lockError'); if (el) el.textContent = 'Erro: ' + msg; };
+const showFatal = (msg) => {
+  if (/ResizeObserver loop/.test(msg)) return; // aviso inofensivo do navegador
+  msg = errMsg(msg);
+  const app = document.getElementById('app');
+  if (app && app.hidden === false && S) { toast(msg); return; } // com o app aberto a tela de bloqueio está escondida: mostra o aviso na hora
+  const el = document.getElementById('lockError'); if (el) el.textContent = 'Erro: ' + msg;
+};
 window.addEventListener('error', (e) => showFatal(e.message));
 window.addEventListener('unhandledrejection', (e) => showFatal(e.reason && e.reason.message ? e.reason.message : String(e.reason)));
 if (!api) { showFatal('a ponte com o aplicativo (preload) não carregou'); throw new Error('preload não carregou'); }
@@ -53,13 +59,19 @@ function dialog(title, body, actions = [], { onClose } = {}) {
   return new Promise((resolve) => {
     const dlg = h('dialog');
     const close = (v) => { if (dlg.open) dlg.close(); dlg.remove(); if (onClose) onClose(); resolve(v); refocusTerminal(); };
-    const foot = h('div', { class: 'dlg-foot' }, actions.map((a) => h('button', {
-      class: a.cls || '',
-      type: 'button',
-      onclick: async () => {
-        try { await a.onClick(close); } catch (e) { toast(errMsg(e)); }
-      },
-    }, a.label)));
+    const foot = h('div', { class: 'dlg-foot' }, actions.map((a) => {
+      let busy = false; // clique duplo em "Salvar" não pode criar o host duas vezes
+      const btn = h('button', {
+        class: a.cls || '',
+        type: 'button',
+        onclick: async () => {
+          if (busy) return;
+          busy = true; btn.classList.toggle('busy', true);
+          try { await a.onClick(close); } catch (e) { toast(errMsg(e)); } finally { busy = false; btn.classList.toggle('busy', false); }
+        },
+      }, a.label);
+      return btn;
+    }));
     dlg.append(...(title ? [h('div', { class: 'dlg-head' }, title)] : []), h('div', { class: 'dlg-body' }, body), foot);
     dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(undefined); });
     dlg.addEventListener('keydown', (e) => { // Enter num campo de texto aciona o botão principal (ex.: OK da senha)
@@ -258,9 +270,13 @@ $('#lockForm').addEventListener('submit', async (e) => {
       user = $('#lockUser').value;
       S = await api.unlock(user, pass);
     }
-    if (!MOBILE && api.rememberSet) await api.rememberSet(user, pass, $('#lockRemember').checked);
-    rememberedNow = !MOBILE && !!$('#lockRemember').checked && !$('#lockRememberWrap').hidden;
+    const wantRemember = !MOBILE && !!$('#lockRemember').checked && !$('#lockRememberWrap').hidden;
+    rememberedNow = wantRemember;
+    let warn = '';
+    // o cofre já abriu: se só o "Lembrar" falhar, entra do mesmo jeito e avisa
+    if (!MOBILE && api.rememberSet) { try { await api.rememberSet(user, pass, wantRemember); } catch (e2) { rememberedNow = false; warn = errMsg(e2); } }
     enterApp(user);
+    if (warn) toast(warn);
   } catch (ex) {
     err.textContent = errMsg(ex);
   }
@@ -271,7 +287,8 @@ async function doLock() {
   S = null;
   $('#app').hidden = true;
   $('#lock').hidden = false;
-  document.querySelectorAll('dialog').forEach((d) => d.remove());
+  // cancela (e não só apaga) os diálogos abertos: quem espera a resposta recebe "cancelado" e as conexões pendentes não ficam presas
+  document.querySelectorAll('dialog').forEach((d) => { d.dispatchEvent(new Event('cancel', { cancelable: true })); d.remove(); });
   setCreating(false);
   await refreshUsers();
   $('#lockPass').focus();
@@ -525,7 +542,8 @@ async function hostDialog(existing, folderId, prefill) {
     sshOnly.hidden = p !== 'ssh';
     jumpRow.hidden = p === 'rdp' || p === 'ftp';
     telnetOnly.hidden = p !== 'telnet';
-    if (!existing || (existing && p !== existing.protocol)) i.port.value = p === 'telnet' ? 23 : p === 'ssh' ? 22 : p === 'rdp' ? 3389 : p === 'ftp' ? 21 : '';
+    if (existing && p === existing.protocol) i.port.value = d.port ?? ''; // voltou ao protocolo original: volta a porta salva
+    else i.port.value = p === 'telnet' ? 23 : p === 'ssh' ? 22 : p === 'rdp' ? 3389 : p === 'ftp' ? 21 : '';
     paintChips();
   };
   i.protocol.onchange = sync;
@@ -572,8 +590,12 @@ async function hostDialog(existing, folderId, prefill) {
           const ip = { name: patch.name, username: u };
           if (i.pass.value) ip.password = i.pass.value;
           if (clearPass.checked) ip.password = '';
-          await call('updateIdentity', own.id, ip);
-          if (!patch.identityId) await call('updateHost', saved.id, { identityId: own.id });
+          if (!u && !i.pass.value && (clearPass.checked || !own.hasPassword)) {
+            await call('removeIdentity', own.id); // apagou usuário e senha: volta a herdar da pasta (ou a perguntar)
+          } else {
+            await call('updateIdentity', own.id, ip);
+            if (!patch.identityId) await call('updateHost', saved.id, { identityId: own.id });
+          }
         } else if (u || i.pass.value) {
           const idn = await call('addIdentity', { name: patch.name || u, username: u, password: i.pass.value, ownerHostId: saved.id });
           await call('updateHost', saved.id, { identityId: idn.id });
@@ -764,7 +786,11 @@ async function backupDialog() {
     status.style.color = st.lastError ? 'var(--danger)' : '';
   };
   paint(cur);
-  const read = () => ({ enabled: enabled.checked, folder: folder.value.trim(), intervalMinutes: toMinutes(every.value, unitSel.value), keep: Number(keep.value) });
+  const read = () => {
+    if (!(Number(every.value) >= 1)) throw new Error('Informe de quanto em quanto tempo repetir (1 ou mais)');
+    if (!(Number(keep.value) >= 1)) throw new Error('Informe quantos backups guardar (1 ou mais)');
+    return { enabled: enabled.checked, folder: folder.value.trim(), intervalMinutes: toMinutes(every.value, unitSel.value), keep: Number(keep.value) };
+  };
   await dialog('Backup automático', [
     h('div', { class: 'hero' }, h('div', { class: 'hero-ic' }, '☁'), h('div', {},
       h('div', { class: 'hero-t' }, 'Cópia automática do cofre'),
@@ -1140,8 +1166,9 @@ function makePane({ name, protocol, hostId, adhoc }) {
       if (e.key === '0') { applyFont({ ...FONT_DEFAULT }); return false; }
     }
     if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true;
-    if (e.code === 'KeyC') { clipCopy(term.getSelection()); return false; }
-    if (e.code === 'KeyV') { clipPaste().then((t) => { if (t) term.paste(t); }); return false; }
+    // preventDefault: sem ele o navegador também cola/copia por conta própria e o texto pode entrar duas vezes
+    if (e.code === 'KeyC') { e.preventDefault(); clipCopy(term.getSelection()); return false; }
+    if (e.code === 'KeyV') { e.preventDefault(); clipPaste().then((t) => { if (t) term.paste(t); }); return false; }
     return true;
   });
   // mouse: selecionar já copia; botão direito sempre cola (desligável em "Aa"). Sem isso: direito copia a seleção ou cola.
@@ -1302,7 +1329,7 @@ function activate(tab) {
   if (!ps.includes(activePane)) activePane = ps[0];
   markActive();
   setEmpty();
-  requestAnimationFrame(() => { fitTab(tab); activePane.term.focus(); });
+  requestAnimationFrame(() => { fitTab(tab); if (activePane) activePane.term.focus(); });
 }
 
 function markDead(pane) {
@@ -1312,6 +1339,7 @@ function markDead(pane) {
 }
 
 async function connect(pane) {
+  if (pane.connecting) api.close(pane.sid); // reconectar antes de a tentativa anterior terminar: desiste dela
   panes.delete(pane.sid);
   pane.sid = crypto.randomUUID(); // id novo a cada tentativa; o main usa o id que enviamos
   panes.set(pane.sid, pane);
@@ -1321,13 +1349,17 @@ async function connect(pane) {
   pane.term.writeln('\x1b[90mConectando a ' + pane.name + '…\x1b[0m');
   try { pane.fit.fit(); } catch { /* ignora */ }
   const sid = pane.sid;
+  pane.connecting = true;
   try {
     const r = await api.open({ id: sid, hostId: pane.hostId, adhoc: pane.adhoc, cols: pane.term.cols, rows: pane.term.rows });
-    if (pane.sid !== sid) return;
+    if (r.snapshot && S) { S = r.snapshot; renderTree(); }
+    if (panes.get(sid) !== pane) return; // painel fechado ou já reconectando
+    pane.connecting = false;
     pane.connected = !pane.dead;
-    if (r.snapshot) { S = r.snapshot; renderTree(); }
     api.resize(sid, pane.term.cols, pane.term.rows);
   } catch (e) {
+    if (panes.get(sid) !== pane) return; // a falha é de uma tentativa antiga: não derruba a nova
+    pane.connecting = false;
     pane.term.writeln('\r\n\x1b[31mFalha: ' + errMsg(e) + '\x1b[0m');
     markDead(pane);
   }
@@ -1393,7 +1425,7 @@ function closeTab(tab) {
   if (activeTab === tab) {
     activeTab = null;
     activePane = null;
-    const next = tabList[tabList.length - 1];
+    const next = tabList[Math.min(Math.max(i, 0), tabList.length - 1)]; // vai para a aba vizinha, como no navegador
     if (next) activate(next);
   }
   setEmpty();
@@ -1481,6 +1513,8 @@ api.on('session:close', (id, reason) => {
   if (p === activePane) $('#status').textContent = `${p.name}: ${reason}`;
 });
 
+const opensInTerminal = (x) => x.protocol !== 'rdp' && x.protocol !== 'ftp'; // RDP abre o cliente do sistema; FTP, a janela de pastas
+
 function openHost(hostId) {
   const x = hostById(hostId);
   if (!x) return;
@@ -1549,12 +1583,16 @@ async function ftpDialog(host) {
 function parseQuick(input) {
   let s = input.trim();
   let protocol = 'ssh';
-  const m = s.match(/^(ssh|telnet):\/\/(.+)$/i);
+  const m = s.match(/^(ssh|telnet)(?::\/\/|\s+)(.+)$/i); // "telnet://host" ou "telnet host 23", como no terminal
   if (m) { protocol = m[1].toLowerCase(); s = m[2]; }
   let username = '';
   const at = s.lastIndexOf('@');
   if (at >= 0) { username = s.slice(0, at); s = s.slice(at + 1); }
-  const pm = s.match(/^(.*?)(?::(\d+))?$/);
+  s = s.trim();
+  const br = s.match(/^\[([^\]]+)\](?::(\d+))?$/); // [IPv6]:porta
+  if (br) return { protocol, username, address: br[1], port: br[2] || '' };
+  if ((s.match(/:/g) || []).length > 1) return { protocol, username, address: s, port: '' }; // IPv6 sem porta
+  const pm = s.match(/^(.*?)(?:(?::|\s+)(\d+))?$/);
   return { protocol, username, address: pm[1], port: pm[2] || '' };
 }
 
@@ -1599,17 +1637,17 @@ async function splitPick(side) {
   const list = h('div', { class: 'list pick-list' });
   const entries = () => [
     { same: true, label: '⧉ Mesmo host (' + p.name + ')' },
-    ...S.hosts.slice().sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({ host: x, label: x.name + '   [' + x.protocol.toUpperCase() + ']' })),
+    ...S.hosts.filter((x) => opensInTerminal(x)).sort((a, b) => a.name.localeCompare(b.name)).map((x) => ({ host: x, label: x.name + '   [' + x.protocol.toUpperCase() + ']' })),
   ];
   const render = () => {
     list.replaceChildren();
     const term = q.value.trim().toLowerCase();
-    entries().filter((e) => e.same || !term || e.label.toLowerCase().includes(term) || (e.host.host || '').toLowerCase().includes(term)).forEach((e) => {
+    entries().filter((e) => e.same || !term || e.label.toLowerCase().includes(term) || (e.host.address || '').toLowerCase().includes(term)).forEach((e) => {
       const on = (chosen.same && e.same) || (chosen.host && e.host && chosen.host.id === e.host.id);
       list.append(h('button', {
         type: 'button', class: on ? 'pick on' : 'pick', style: 'text-align:left',
         onclick: () => { chosen = e; render(); },
-        ondblclick: (ev) => { chosen = e; ev.target.closest('dialog').querySelector('button.primary').click(); },
+        ondblclick: () => { chosen = e; list.closest('dialog').querySelector('button.primary').click(); }, // pela lista: o 1º clique já redesenhou o botão
       }, e.label));
     });
   };
@@ -1642,6 +1680,7 @@ function reconnectActive() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ($('#app').hidden || document.querySelectorAll('dialog[open]').length) return; // cofre bloqueado ou diálogo aberto: atalho não mexe nas abas
   const act = shortcutAction(e, activePane);
   if (act) {
     if (act === 'local') { const b = $('#btnLocal'); if (b && b.onclick) b.onclick(); }
@@ -1716,6 +1755,7 @@ termsEl.addEventListener('drop', (e) => {
   if (!d || d.t !== 'host') return;
   const x = hostById(d.id);
   if (!x) return;
+  if (!opensInTerminal(x)) { openHost(x.id); return; }
   const info = dropInfo(e);
   const host = { name: x.name, protocol: x.protocol, hostId: x.id };
   if (!info.pane || info.zone === 'center') newTab(host); else splitOpen(info.pane, info.zone, host);
@@ -1740,14 +1780,14 @@ async function showUpdate(u, cur) {
 }
 
 // atualização automática: baixa sozinha em segundo plano e pergunta só na hora de reiniciar
-let autoUpdating = false;
+let autoUpdating = false; // a falha chega por dois caminhos (evento e promessa): o primeiro que chegar avisa
 let autoUpdateInfo = null;
 function autoUpdate(u, cur) {
   if (autoUpdating || !api.updateDownload) return;
   autoUpdating = true; autoUpdateInfo = { u, cur };
   const st = $('#status');
   if (st) st.textContent = 'Baixando atualização ' + u.version + '…';
-  api.updateDownload().catch((e) => { autoUpdating = false; if (st) st.textContent = ''; toast('Não consegui baixar sozinho: ' + errMsg(e)); showUpdate(u, cur); });
+  api.updateDownload().catch((e) => { if (!autoUpdating) return; autoUpdating = false; if (st) st.textContent = ''; toast('Não consegui baixar sozinho: ' + errMsg(e)); showUpdate(u, cur); });
 }
 if (api.on && api.updateDownload) {
   api.on('update:progress', (p) => { const st = $('#status'); if (st && autoUpdating) st.textContent = 'Baixando atualização… ' + p + '%'; });
@@ -1815,6 +1855,54 @@ const NET_TOOLS = [
 ];
 const NET_LABEL = { ping: 'Ping', trace: 'Trace', mtr: 'MTR', dns: 'DNS', whois: 'Whois', nmap: 'Nmap', nmapsv: 'Nmap -sV', nmapsn: 'Nmap rede' };
 const NET_HINT = { whois: 'ex.: exemplo.com.br ou 200.1.2.3', dns: 'ex.: exemplo.com.br', nmapsn: 'ex.: 192.168.0.0/24', nmap: 'IP ou nome', nmapsv: 'IP ou nome' };
+// guia de comandos entre fabricantes: clique escolhe, dá para editar os <valores>, copiar ou enviar ao terminal ativo
+$('#btnCmds').onclick = async () => {
+  const G = (typeof window !== 'undefined' && window.CMD_GUIDE) || { vendors: [], rows: [], cats: [] };
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('cmdVendors') || 'null'); } catch { return null; } })();
+  const on = new Set(saved && saved.length ? saved : G.vendors.map((v) => v.id));
+  const search = h('input', { placeholder: 'Buscar tarefa ou comando (ex.: vlan, ospf, backup)…' });
+  const catSel = h('select', {}, [h('option', { value: '' }, 'Todas as categorias'), ...G.cats.map((c) => h('option', { value: c }, c))]);
+  const body = h('div', { class: 'cmdg-scroll' });
+  const edit = h('textarea', { class: 'cmdg-edit', rows: 3, placeholder: 'Clique em um comando da tabela. Troque os <valores> aqui antes de copiar ou enviar.' });
+  const checks = h('div', { class: 'cmdg-vend' }, G.vendors.map((v) => {
+    const cb = h('input', { type: 'checkbox', checked: on.has(v.id), onchange: () => { if (cb.checked) on.add(v.id); else on.delete(v.id); try { localStorage.setItem('cmdVendors', JSON.stringify([...on])); } catch { /* ignora */ } render(); } });
+    return h('label', { class: 'check' }, cb, v.name);
+  }));
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    const vs = G.vendors.filter((v) => on.has(v.id));
+    const rows = G.rows.filter((x) => (!catSel.value || x.cat === catSel.value)
+      && (!q || x.task.toLowerCase().includes(q) || x.cat.toLowerCase().includes(q) || vs.some((v) => String(x[v.id] || '').toLowerCase().includes(q))));
+    const head = h('tr', {}, [h('th', {}, 'Tarefa'), ...vs.map((v) => h('th', {}, v.name))]);
+    const trs = [];
+    let last = '';
+    for (const x of rows) {
+      if (x.cat !== last) { last = x.cat; trs.push(h('tr', { class: 'cmdg-cat' }, h('td', { colspan: String(vs.length + 1) }, x.cat))); }
+      trs.push(h('tr', {}, [h('td', { class: 'cmdg-task' }, x.task), ...vs.map((v) => {
+        const c = x[v.id];
+        return c ? h('td', { class: 'cmdg-cmd', title: 'Clique para escolher', onclick: () => { edit.value = c; edit.focus(); } }, c) : h('td', { class: 'cmdg-none' }, '—');
+      })]));
+    }
+    body.replaceChildren(h('table', { class: 'cmdg' }, [h('thead', {}, head), h('tbody', {}, trs)]));
+    if (!rows.length) body.replaceChildren(h('div', { class: 'muted' }, 'Nada encontrado.'));
+  };
+  search.oninput = render; catSel.onchange = render;
+  const toTerm = () => {
+    const t = edit.value.trim();
+    if (!t) { toast('Escolha um comando na tabela'); return; }
+    if (!activePane || !activePane.connected) { toast('Abra uma sessão conectada para enviar'); return; }
+    api.input(activePane.sid, t.replace(/\r?\n/g, '\r')); // não aperta Enter no final: você confere e aperta
+    const fechar = document.querySelector('dialog[open] .dlg-foot button'); if (fechar) fechar.click();
+  };
+  const bar = h('div', { class: 'cmdg-bar' }, [edit, h('div', { class: 'cmdg-btns' }, [
+    h('button', { type: 'button', onclick: async () => { if (edit.value.trim()) { await clipCopy(edit.value); toast('Copiado'); } else toast('Escolha um comando na tabela'); } }, 'Copiar'),
+    h('button', { type: 'button', class: 'primary', onclick: toTerm }, 'Enviar ao terminal'),
+  ])]);
+  render();
+  await dialog('📖 Guia de comandos', [h('div', { class: 'cmdg-top' }, [search, catSel]), checks, body, bar,
+    h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS e Extreme é EXOS (confira na sua versão).')],
+  [{ label: 'Fechar', onClick: (c) => c(true) }]);
+};
 if (MOBILE) { $('#btnNeigh').remove(); $('#btnNet').remove(); $('#btnLocal').remove(); $('#btnLocalPick').remove(); }
 else {
   // terminal local: o shell do próprio computador numa aba (como o "Local Terminal" do Termius)
@@ -1840,54 +1928,6 @@ else {
       },
     }, x.label)));
     await dialog('Escolher terminal local', [box, h('div', { class: 'muted' }, 'O que você escolher também passa a ser o do botão 💻 Local.')], [{ label: 'Fechar', onClick: (c) => c(true) }]);
-  };
-  // guia de comandos entre fabricantes: clique escolhe, dá para editar os <valores>, copiar ou enviar ao terminal ativo
-  $('#btnCmds').onclick = async () => {
-    const G = (typeof window !== 'undefined' && window.CMD_GUIDE) || { vendors: [], rows: [], cats: [] };
-    const saved = (() => { try { return JSON.parse(localStorage.getItem('cmdVendors') || 'null'); } catch { return null; } })();
-    const on = new Set(saved && saved.length ? saved : G.vendors.map((v) => v.id));
-    const search = h('input', { placeholder: 'Buscar tarefa ou comando (ex.: vlan, ospf, backup)…' });
-    const catSel = h('select', {}, [h('option', { value: '' }, 'Todas as categorias'), ...G.cats.map((c) => h('option', { value: c }, c))]);
-    const body = h('div', { class: 'cmdg-scroll' });
-    const edit = h('textarea', { class: 'cmdg-edit', rows: 3, placeholder: 'Clique em um comando da tabela. Troque os <valores> aqui antes de copiar ou enviar.' });
-    const checks = h('div', { class: 'cmdg-vend' }, G.vendors.map((v) => {
-      const cb = h('input', { type: 'checkbox', checked: on.has(v.id), onchange: () => { if (cb.checked) on.add(v.id); else on.delete(v.id); try { localStorage.setItem('cmdVendors', JSON.stringify([...on])); } catch { /* ignora */ } render(); } });
-      return h('label', { class: 'check' }, cb, v.name);
-    }));
-    const render = () => {
-      const q = search.value.trim().toLowerCase();
-      const vs = G.vendors.filter((v) => on.has(v.id));
-      const rows = G.rows.filter((x) => (!catSel.value || x.cat === catSel.value)
-        && (!q || x.task.toLowerCase().includes(q) || x.cat.toLowerCase().includes(q) || vs.some((v) => String(x[v.id] || '').toLowerCase().includes(q))));
-      const head = h('tr', {}, [h('th', {}, 'Tarefa'), ...vs.map((v) => h('th', {}, v.name))]);
-      const trs = [];
-      let last = '';
-      for (const x of rows) {
-        if (x.cat !== last) { last = x.cat; trs.push(h('tr', { class: 'cmdg-cat' }, h('td', { colspan: String(vs.length + 1) }, x.cat))); }
-        trs.push(h('tr', {}, [h('td', { class: 'cmdg-task' }, x.task), ...vs.map((v) => {
-          const c = x[v.id];
-          return c ? h('td', { class: 'cmdg-cmd', title: 'Clique para escolher', onclick: () => { edit.value = c; edit.focus(); } }, c) : h('td', { class: 'cmdg-none' }, '—');
-        })]));
-      }
-      body.replaceChildren(h('table', { class: 'cmdg' }, [h('thead', {}, head), h('tbody', {}, trs)]));
-      if (!rows.length) body.replaceChildren(h('div', { class: 'muted' }, 'Nada encontrado.'));
-    };
-    search.oninput = render; catSel.onchange = render;
-    const toTerm = () => {
-      const t = edit.value.trim();
-      if (!t) { toast('Escolha um comando na tabela'); return; }
-      if (!activePane || !activePane.connected) { toast('Abra uma sessão conectada para enviar'); return; }
-      api.input(activePane.sid, t.replace(/\r?\n/g, '\r')); // não aperta Enter no final: você confere e aperta
-      const fechar = document.querySelector('dialog[open] .dlg-foot button'); if (fechar) fechar.click();
-    };
-    const bar = h('div', { class: 'cmdg-bar' }, [edit, h('div', { class: 'cmdg-btns' }, [
-      h('button', { type: 'button', onclick: async () => { if (edit.value.trim()) { await clipCopy(edit.value); toast('Copiado'); } else toast('Escolha um comando na tabela'); } }, 'Copiar'),
-      h('button', { type: 'button', class: 'primary', onclick: toTerm }, 'Enviar ao terminal'),
-    ])]);
-    render();
-    await dialog('📖 Guia de comandos', [h('div', { class: 'cmdg-top' }, [search, catSel]), checks, body, bar,
-      h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS e Extreme é EXOS (confira na sua versão).')],
-    [{ label: 'Fechar', onClick: (c) => c(true) }]);
   };
   // vizinhos MikroTik (MNDP): lista como a aba Neighbors do WinBox
   const fmtUp = (s) => { const d = Math.floor(s / 86400); const hh = Math.floor((s % 86400) / 3600); const m = Math.floor((s % 3600) / 60); return (d ? d + 'd ' : '') + String(hh).padStart(2, '0') + ':' + String(m).padStart(2, '0'); };
@@ -1960,7 +2000,6 @@ else {
       close(true);
       newTab({ name: `${NET_LABEL[tool.value]} ${t}`, protocol: 'tool', adhoc: { protocol: 'tool', tool: tool.value, address: t } });
     };
-    target.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const b = target.closest('dialog').querySelector('button.primary'); if (b) b.click(); } });
     await dialog('Ferramentas de rede', [
       field('Destino', target), field('Ferramenta', tool),
       h('div', { class: 'muted' }, 'Usa os programas do próprio computador (o Whois já vem no NetDeck) e abre o resultado em uma nova aba. Se faltar algum (traceroute, mtr, nmap), a aba mostra o que instalar. Use o Nmap só em redes suas ou com autorização. Ctrl+C na aba para parar; ↻ roda de novo.'),

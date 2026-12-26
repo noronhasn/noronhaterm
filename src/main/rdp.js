@@ -7,11 +7,13 @@
 //   Linux   -> xfreerdp recebe os argumentos pela entrada padrão
 const { spawn, spawnSync } = require('child_process');
 
+const { normalizeAddress } = require('./netutil');
+
 const hostPort = (h) => `${h.address}:${Number(h.port) || 3389}`;
 
 function checkAddress(a) {
   if (!a || !/^[A-Za-z0-9._:][A-Za-z0-9._:-]*$/.test(String(a).trim())) throw new Error('Endereço inválido para RDP');
-  return String(a).trim();
+  return normalizeAddress(String(a));
 }
 
 // Monta o que será executado (função pura, testada sem abrir nada).

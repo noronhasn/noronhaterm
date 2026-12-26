@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.4.50",
+    "date": "2026-12-26",
+    "itens": [
+      "Segurança: ao recusar a chave de um servidor SSH novo ou alterado, a conexão para na hora e a senha não é mais enviada",
+      "SSH: login com código do autenticador (2FA) pergunta o código; o tempo de resposta não conta enquanto você lê o aviso; equipamento que derruba o login mostra o erro em vez de ficar conectando",
+      "SSH: jump host tenta outros algoritmos quando o equipamento precisa; atalhos de pasta abrem no SFTP; comandos iniciais vão com Enter",
+      "Hosts: a cópia de um host tem a própria senha (apagar o original não afeta mais a cópia) e apagar uma pasta também apaga as senhas dos hosts dela",
+      "Backup automático: conta a partir do último backup, mesmo que o app fique pouco tempo aberto, e intervalos de 25 a 30 dias funcionam",
+      "Transferências: SFTP, SCP e FTP interrompidos não deixam arquivo pela metade nem apagam o que já existia; FTP não cai mais em arquivos que demoram mais de 1 minuto",
+      "Servidor FTP/TFTP: a raiz de um disco pode ser a pasta publicada e envio interrompido é descartado",
+      "Conexão rápida aceita \"telnet host porta\" e endereços IPv6",
+      "Dividir a tela: busca por IP e duplo clique funcionam; host RDP ou FTP abre do jeito certo; fechar uma aba vai para a vizinha",
+      "Visual: as abas têm linha própria quando a janela não é muito larga, e as barras de rolagem combinam com o tema escuro",
+      "Log de sessão: disco cheio ou removido não trava mais a sessão; Telnet com 255 colunas corrigido"
+    ]
+  },
+  {
     "version": "0.4.49",
     "date": "2026-12-25",
     "itens": [

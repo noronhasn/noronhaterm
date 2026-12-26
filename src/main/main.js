@@ -154,6 +154,7 @@ function adhocHost(a) {
 }
 
 function buildSession(resolved, cols, rows, id) {
+  if (resolved.protocol === 'rdp' || resolved.protocol === 'ftp') throw new Error('Este host não abre em terminal: dê duplo clique nele na lista');
   const common = {
     host: resolved, cols, rows,
     onData: (d) => { const l = logs.get(id); if (l) l.write(d); send('session:data', id, d); },
@@ -170,6 +171,14 @@ function buildSession(resolved, cols, rows, id) {
   if (resolved.protocol === 'telnet') return new TelnetSession(common);
   if (resolved.protocol === 'serial') return new SerialSession(common);
   return new SshSession({ ...common, hostKeys, prompt: askRenderer });
+}
+
+// fecha tudo antes de sair: sessões, logs (com a linha de encerramento) e cofre
+function closeAll() {
+  for (const s of [...sessions.values()]) { try { s.close(); } catch { /* ignora */ } }
+  sessions.clear();
+  for (const id of [...logs.keys()]) closeLog(id, 'aplicativo fechado');
+  if (store) { store.vault.lock(); store = null; }
 }
 
 function closeLog(id, reason) { const l = logs.get(id); if (l) { logs.delete(id); l.close(reason); } }
@@ -204,7 +213,7 @@ function registerIpc() {
     platform: process.platform, release: os.release(), win11: win11(), createdTransparent: winTransparent,
     saved: Number(readWinPref().opacity) || null, maximizable: !!(win && !win.isDestroyed() && win.isMaximizable()), resizable: !!(win && !win.isDestroyed() && win.isResizable()),
   }));
-  ipcMain.handle('app:relaunch', () => { if (store) { store.vault.lock(); store = null; } app.relaunch(); app.exit(0); });
+  ipcMain.handle('app:relaunch', () => { closeAll(); app.relaunch(); app.exit(0); });
   ipcMain.handle('neighbors:scan', () => require('./mndp').discover());
   // barra de título colorida (Windows): a cor acompanha o tema
   ipcMain.handle('app:chrome', () => ({ custom: process.platform === 'win32' }));
@@ -320,18 +329,21 @@ function registerIpc() {
     sessions.set(id, s);
     try {
       await s.start();
+      if (s.cancelled) throw new Error('Conexão cancelada'); // a aba foi fechada enquanto conectava
     } catch (e) {
       sessions.delete(id); closeLog(id, 'falha ao conectar');
       try { s.close(); } catch { /* ignora */ }
       throw new Error(e.message || String(e));
     }
-    if (hostId) st.touch(hostId);
-    return { id, name: resolved.name, protocol: resolved.protocol, snapshot: hostId ? snapshot() : null };
+    // o cofre pode ter sido bloqueado (ou trocado) enquanto conectava: a sessão está aberta do mesmo jeito
+    const same = hostId && store === st;
+    if (same) { try { st.touch(hostId); } catch (e) { console.error('touch', e); } }
+    return { id, name: resolved.name, protocol: resolved.protocol, snapshot: same ? snapshot() : null };
   });
 
   ipcMain.on('session:input', (_e, id, data) => { const s = sessions.get(id); if (s && typeof data === 'string') s.write(data); });
   ipcMain.on('session:resize', (_e, id, cols, rows) => { const s = sessions.get(id); if (s && cols > 0 && rows > 0) s.resize(cols, rows); });
-  ipcMain.on('session:close', (_e, id) => { const s = sessions.get(id); if (s) s.close(); sessions.delete(id); closeLog(id, 'fechada pelo usuário'); });
+  ipcMain.on('session:close', (_e, id) => { const s = sessions.get(id); if (s) { s.cancelled = true; s.close(); } sessions.delete(id); closeLog(id, 'fechada pelo usuário'); });
   ipcMain.on('prompt:answer', (_e, id, value) => { const r = pendingPrompts.get(id); if (r) { pendingPrompts.delete(id); r(value); } });
 
   ipcMain.handle('serial:list', () => listPorts());
@@ -409,7 +421,9 @@ function registerIpc() {
   ipcMain.handle('data:import', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
     if (r.canceled) return null;
-    const n = requireStore().importData(JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')));
+    let obj;
+    try { obj = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8').replace(/^\uFEFF/, '')); } catch { throw new Error('O arquivo não é um JSON válido'); }
+    const n = requireStore().importData(obj);
     return { added: n, snapshot: snapshot() };
   });
   // ---- backup automático (copia os cofres já criptografados para uma pasta, ex.: a do Google Drive)
@@ -477,12 +491,14 @@ const legacyData = path.join(app.getPath('appData'), 'termvault');
 if (fs.existsSync(legacyData)) app.setPath('userData', legacyData);
 
 // uma só instância: clicar de novo no ícone traz a janela existente para frente
-if (!app.requestSingleInstanceLock()) { app.quit(); }
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
 app.on('second-instance', () => {
   if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } else if (app.isReady()) createWindow();
 });
 
 app.whenReady().then(() => {
+  if (!firstInstance) return; // a segunda cópia só avisa a primeira e sai: sem janela, servidores nem backup duplicados
   backup = new BackupScheduler({ configFile: path.join(app.getPath('userData'), 'backup.json'), vaultDir: vaultDir() });
   backup.start();
   sessionLog = new SessionLogger({ configFile: path.join(app.getPath('userData'), 'sessionlog.json'), defaultFolder: path.join(app.getPath('documents'), 'NetDeck', 'logs') });
@@ -496,9 +512,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => { if (servers) servers.stopAll().catch(() => {}); });
 
 app.on('window-all-closed', () => {
-  for (const s of sessions.values()) { try { s.close(); } catch { /* ignora */ } }
-  for (const id of [...logs.keys()]) closeLog(id, 'aplicativo fechado');
-  if (store) store.vault.lock();
+  closeAll();
   if (process.platform !== 'darwin') app.quit();
 });
 

@@ -297,3 +297,46 @@ test('renderer: atalhos Ctrl+L, Ctrl+1…5 e Ctrl+R / Ctrl+Shift+R', async () =>
     assert.equal(errors.length, 0, String(errors[0]));
   } finally { process.off('unhandledRejection', onRej); }
 });
+
+async function unlocked(hosts) {
+  const t = setup();
+  await tick();
+  if (hosts) t.ctx.api.unlock = async () => ({ folders: [], hosts, identities: [], keys: [] });
+  t.byId('#lockUser').value = 'u'; t.byId('#lockPass').value = 'senha-qualquer';
+  await t.byId('#lockForm')._handlers.submit[0](ev());
+  await tick();
+  return t;
+}
+const quick = async (t, text) => { t.byId('#quickInput').value = text; await t.byId('#quick')._handlers.submit[0](ev()); await tick(); };
+
+test('renderer: conexão rápida entende "telnet host porta", IPv6 e [IPv6]:porta', async () => {
+  const t = await unlocked();
+  for (const x of ['telnet 10.0.0.9 2323', 'admin@10.0.0.1:2222', 'root@2001:db8::1', 'root@[2001:db8::1]:2200']) await quick(t, x);
+  assert.deepEqual(t.log.open.map((o) => [o.adhoc.protocol, o.adhoc.address, String(o.adhoc.port || '')]), [
+    ['telnet', '10.0.0.9', '2323'], ['ssh', '10.0.0.1', '2222'], ['ssh', '2001:db8::1', ''], ['ssh', '2001:db8::1', '2200'],
+  ]);
+});
+
+test('renderer: arrastar host RDP para o terminal abre o RDP, não uma sessão SSH', async () => {
+  const t = await unlocked([{ id: 'r1', name: 'srv', protocol: 'rdp', folderId: null, address: '1.1.1.1', tags: [] }]);
+  const rdp = []; t.ctx.api.rdpOpen = async (id) => { rdp.push(id); return {}; };
+  t.byId('#terms')._handlers.drop[0](ev({ dataTransfer: { getData: () => JSON.stringify({ t: 'host', id: 'r1' }), types: ['text/plain'] }, target: { closest: () => null }, clientX: 0, clientY: 0 }));
+  await tick();
+  assert.equal(t.log.open.length, 0);
+  assert.deepEqual(rdp, ['r1']);
+});
+
+test('renderer: reconectar durante a tentativa desiste da antiga, e a falha dela não derruba a nova', async () => {
+  const t = await unlocked();
+  const calls = [];
+  t.ctx.api.open = (o) => new Promise((res, rej) => { calls.push({ id: o.id, res: () => res({ id: o.id, snapshot: null }), rej }); });
+  await quick(t, 'root@10.0.0.1');
+  t.byId('#btnReconnect').onclick();
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.ok(t.log.close.includes(calls[0].id), 'a tentativa antiga foi encerrada');
+  calls[1].res(); await tick();
+  const n = t.log.writes.length;
+  calls[0].rej(new Error('Tempo esgotado')); await tick();
+  assert.equal(t.log.writes.length, n, 'a falha antiga não aparece na conexão nova');
+});
