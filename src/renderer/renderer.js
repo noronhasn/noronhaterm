@@ -1886,7 +1886,7 @@ else {
     ])]);
     render();
     await dialog('📖 Guia de comandos', [h('div', { class: 'cmdg-top' }, [search, catSel]), checks, body, bar,
-      h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS (confira na sua versão).')],
+      h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS e Extreme é EXOS (confira na sua versão).')],
     [{ label: 'Fechar', onClick: (c) => c(true) }]);
   };
   // vizinhos MikroTik (MNDP): lista como a aba Neighbors do WinBox

@@ -225,7 +225,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 dialog:has(.cmdg-scroll) { width: min(1180px, 96vw); max-width: 96vw; }
 .cmdg-top { display: grid; grid-template-columns: 1fr 220px; gap: 8px; }
 .cmdg-vend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.cmdg-scroll { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.cmdg-scroll { max-height: calc(100vh - 400px); min-height: 150px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 table.cmdg { border-collapse: collapse; width: 100%; font-size: 12px; }
 table.cmdg th { position: sticky; top: 0; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); z-index: 1; }
 table.cmdg td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -237,3 +237,5 @@ table.cmdg tr.cmdg-cat td { background: var(--panel2); color: var(--accent); fon
 .cmdg-bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
 .cmdg-edit { font-family: Consolas, monospace; font-size: 12px; resize: vertical; min-height: 52px; }
 .cmdg-btns { display: grid; gap: 6px; align-content: start; }
+dialog:has(.cmdg-scroll) .dlg-body { max-height: calc(100vh - 110px); }
+.cmdg-btns button { min-height: 32px; white-space: nowrap; }

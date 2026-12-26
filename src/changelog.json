@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.4.49",
+    "date": "2026-12-25",
+    "itens": [
+      "Guia de comandos: nova coluna Extreme (EXOS)",
+      "Guia de comandos: categoria BGP (troubleshooting) com 23 passos, em detalhe para Juniper (rotas recebidas/anunciadas, hidden, política, damping, BFD, soft clear e traceoptions)"
+    ]
+  },
+  {
+    "version": "0.4.48",
+    "date": "2026-12-25",
+    "itens": [
+      "Guia de comandos: a tabela se ajusta à altura da janela e os botões Copiar e Enviar ao terminal não ficam mais cortados"
+    ]
+  },
+  {
     "version": "0.4.47",
     "date": "2026-12-24",
     "itens": [

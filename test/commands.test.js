@@ -4,8 +4,9 @@ const assert = require('node:assert/strict');
 const G = require('../src/renderer/commands.js');
 
 test('guia de comandos: fabricantes e linhas bem formadas', () => {
-  assert.deepEqual(G.vendors.map((v) => v.id), ['cisco', 'juniper', 'huawei', 'datacom', 'mikrotik']);
-  assert.ok(G.rows.length >= 30);
+  assert.deepEqual(G.vendors.map((v) => v.id), ['cisco', 'juniper', 'huawei', 'datacom', 'mikrotik', 'extreme']);
+  assert.ok(G.rows.length >= 60);
+  assert.ok(G.cats.includes('BGP (troubleshooting)'));
   for (const r of G.rows) {
     assert.ok(r.task && r.cat, 'linha sem tarefa/categoria');
     assert.ok(G.cats.includes(r.cat));
@@ -21,4 +22,12 @@ test('guia de comandos: comandos-chave de cada fabricante', () => {
   assert.equal(f('Salvar a configuração').cisco, 'write memory');
   assert.equal(f('Tabela de rotas').juniper, 'show route');
   assert.equal(f('Tabela de rotas').mikrotik, '/ip route print');
+});
+
+test('guia de comandos: BGP Juniper e Extreme', () => {
+  const f = (t) => G.rows.find((r) => r.task.includes(t));
+  assert.equal(f('Rotas anunciadas ao vizinho').juniper, 'show route advertising-protocol bgp <ip>');
+  assert.match(f('Debug/trace').juniper, /traceoptions/);
+  assert.equal(f('Ver as VLANs').extreme, 'show vlan');
+  assert.equal(f('Tabela de rotas').extreme, 'show iproute');
 });

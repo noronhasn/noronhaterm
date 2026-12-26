@@ -8,9 +8,10 @@
     { id: 'huawei', name: 'Huawei VRP' },
     { id: 'datacom', name: 'Datacom DmOS' },
     { id: 'mikrotik', name: 'MikroTik RouterOS' },
+    { id: 'extreme', name: 'Extreme EXOS' },
   ];
   const rows = [];
-  const r = (cat, task, cisco, juniper, huawei, datacom, mikrotik) => rows.push({ cat, task, cisco, juniper, huawei, datacom, mikrotik });
+  const r = (cat, task, cisco, juniper, huawei, datacom, mikrotik, extreme) => rows.push({ cat, task, cisco, juniper, huawei, datacom, mikrotik, extreme });
 
   r('Básico', 'Ver a configuração atual', 'show running-config', 'show configuration', 'display current-configuration', 'show running-config', '/export compact');
   r('Básico', 'Salvar a configuração', 'write memory', 'commit', 'save', 'commit', '(salva sozinho)');
@@ -58,6 +59,75 @@
   r('Backup e acesso', 'Aplicar mudança com volta automática', 'reload in 10\n(cancela com: reload cancel)', 'commit confirmed 5', '', '', '(Modo seguro: Ctrl+X)');
   r('Backup e acesso', 'Criar usuário administrador', 'username <user> privilege 15 secret <senha>', 'set system login user <user> class super-user authentication plain-text-password', 'aaa\nlocal-user <user> password irreversible-cipher <senha>\nlocal-user <user> privilege level 15\nlocal-user <user> service-type ssh', 'aaa user <user> password <senha>', '/user add name=<user> password=<senha> group=full');
   r('Backup e acesso', 'Ligar o SSH', 'crypto key generate rsa modulus 2048\nip ssh version 2\nline vty 0 4\ntransport input ssh\nlogin local', 'set system services ssh', 'stelnet server enable\nrsa local-key-pair create', 'ssh server enable', '/ip service enable ssh');
+
+  // BGP: diagnóstico passo a passo (Juniper em detalhe; os outros quando há comando equivalente)
+  const B = 'BGP (troubleshooting)';
+  r(B, '1. Resumo das sessões (estado e prefixos)', 'show ip bgp summary', 'show bgp summary', 'display bgp peer', '', '/routing bgp session print', '');
+  r(B, '2. Detalhe de um vizinho (estado, timers, capacidades)', 'show ip bgp neighbors <ip>', 'show bgp neighbor <ip>', 'display bgp peer <ip> verbose', '', '/routing bgp session print detail where remote.address=<ip>', 'show bgp neighbor <ip>');
+  r(B, '3. Por que a sessão caiu (último erro e evento)', 'show ip bgp neighbors <ip> | include Last reset|notification', 'show bgp neighbor <ip> | match "Last State|Last Event|Last Error|Flap"', 'display bgp peer <ip> verbose | include Last|Error|Notification', '', '', '');
+  r(B, '4. Mensagens BGP nos logs', 'show logging | include BGP', 'show log messages | match "bgp|BGP|rpd" | last 50', 'display logbuffer | include BGP', '', '/log print where topics~"route"', 'show log match bgp');
+  r(B, '5. A sessão fecha TCP/179? (alcançabilidade)', 'show tcp brief | include 179', 'show system connections | match 179', 'display tcp status | include 179', '', '', '');
+  r(B, '6. Alcançar o IP do vizinho a partir do seu IP', 'ping <ip> source <meu-ip> repeat 5', 'ping <ip> source <meu-ip> rapid count 5', 'ping -a <meu-ip> <ip>', '', '/ping <ip> src-address=<meu-ip> count=5', 'ping <ip> from <meu-ip>');
+  r(B, '7. Rotas recebidas do vizinho (depois da política)', 'show ip bgp neighbors <ip> routes', 'show route receive-protocol bgp <ip>', 'display bgp routing-table peer <ip> received-routes', '', '', '');
+  r(B, '8. Rotas recebidas e rejeitadas pela política (hidden)', 'show ip bgp neighbors <ip> received-routes', 'show route receive-protocol bgp <ip> hidden', '', '', '', '');
+  r(B, '9. Rotas anunciadas ao vizinho', 'show ip bgp neighbors <ip> advertised-routes', 'show route advertising-protocol bgp <ip>', 'display bgp routing-table peer <ip> advertised-routes', '', '', '');
+  r(B, '10. Detalhe de um prefixo (melhor caminho, atributos)', 'show ip bgp <prefixo>', 'show route <prefixo> extensive', 'display bgp routing-table <prefixo>', '', '', '');
+  r(B, '11. Todas as rotas BGP (resumo)', 'show ip bgp', 'show route protocol bgp table inet.0 terse', 'display bgp routing-table', '', '/ip route print where bgp', '');
+  r(B, '12. Filtrar por AS de origem ou trânsito', 'show ip bgp regexp _<as>_', 'show route aspath-regex ".* <as> .*"', 'display bgp routing-table regular-expression <as>', '', '', '');
+  r(B, '13. Filtrar por comunidade', 'show ip bgp community <comunidade>', 'show route community <comunidade>', 'display bgp routing-table community <comunidade>', '', '', '');
+  r(B, '14. Grupos e peers por grupo', '', 'show bgp group', 'display bgp peer group', '', '', '');
+  r(B, '15. Contagem de rotas por tabela e protocolo', 'show ip route summary', 'show route summary', 'display ip routing-table statistics', '', '', '');
+  r(B, '16. Política de importação/exportação aplicada', 'show route-map <nome>', 'show policy <nome>', 'display route-policy <nome>', '', '', '');
+  r(B, '17. Testar uma política contra um prefixo', '', 'test policy <politica> <prefixo>', '', '', '', '');
+  r(B, '18. BFD (queda rápida de sessão)', 'show bfd neighbors', 'show bfd session', 'display bfd session all', '', '', '');
+  r(B, '19. Rotas suprimidas por damping (flap)', 'show ip bgp dampening dampened-paths', 'show route damping suppressed', '', '', '', '');
+  r(B, '20. Reaplicar política sem derrubar a sessão (entrada)', 'clear ip bgp <ip> soft in', 'clear bgp neighbor <ip> soft-inbound', 'refresh bgp <ip> import', '', '', '');
+  r(B, '21. Reaplicar política sem derrubar a sessão (saída)', 'clear ip bgp <ip> soft out', 'clear bgp neighbor <ip> soft', 'refresh bgp <ip> export', '', '', '');
+  r(B, '22. Reiniciar a sessão (derruba o vizinho)', 'clear ip bgp <ip>', 'clear bgp neighbor <ip>', 'reset bgp <ip>', '', '/routing bgp session reset <nome-da-sessao>', '');
+  r(B, '23. Debug/trace em arquivo (avançado, desligue depois)', 'debug ip bgp <ip> events\n(desligar: undebug all)', 'set protocols bgp traceoptions file bgp-trace size 10m files 3\nset protocols bgp traceoptions flag open detail\nset protocols bgp traceoptions flag update detail\nset protocols bgp traceoptions flag keepalive\ncommit\n(ver: show log bgp-trace)\n(desligar: delete protocols bgp traceoptions + commit)', 'debugging bgp event\n(desligar: undo debugging all)', '', '', '');
+
+  // Extreme EXOS: comando equivalente de cada tarefa (por texto da tarefa)
+  const EXT = {
+    'Ver a configuração atual': 'show configuration',
+    'Salvar a configuração': 'save configuration',
+    'Entrar no modo de configuração': '(sem modo: digite direto)',
+    'Versão e modelo do equipamento': 'show version',
+    'Quem está logado agora': 'show session',
+    'Reiniciar o equipamento': 'reboot',
+    'Resumo das interfaces (estado e IP)': 'show ports information',
+    'Descrição das interfaces': 'show ports description',
+    'Detalhe de uma interface': 'show ports <porta> information detail',
+    'Colocar descrição na interface': 'configure ports <porta> description-string <texto>',
+    'Desligar uma interface': 'disable ports <porta>',
+    'Ligar uma interface': 'enable ports <porta>',
+    'Configurar endereço IP': 'configure vlan <vlan> ipaddress <ip> <mascara>',
+    'Tráfego em tempo real': 'show ports <porta> utilization',
+    'Sinal óptico do SFP (DDM)': 'show ports <porta> transceiver information detail',
+    'Ver as VLANs': 'show vlan',
+    'Criar uma VLAN': 'create vlan <nome> tag <id>',
+    'Porta de acesso (sem tag)': 'configure vlan <nome> add ports <porta> untagged',
+    'Porta tronco (com tag)': 'configure vlan <nome> add ports <porta> tagged',
+    'Tabela de MACs': 'show fdb',
+    'Tabela de rotas': 'show iproute',
+    'Rota estática': 'configure iproute add <rede>/<prefixo> <gateway>',
+    'Vizinhos OSPF': 'show ospf neighbor',
+    'Sessões BGP': 'show bgp neighbor',
+    'Tabela ARP': 'show iparp',
+    'Ping': 'ping <ip>',
+    'Traceroute': 'traceroute <ip>',
+    'Vizinhos LLDP': 'show lldp neighbors',
+    'Vizinhos CDP (só Cisco)': 'show edp ports all   (EDP, do Extreme)',
+    'Ver os logs': 'show log',
+    'Uso de CPU': 'show cpu-monitoring',
+    'Uso de memória': 'show memory',
+    'Temperatura e energia': 'show temperature\nshow power',
+    'Tempo ligado (uptime)': 'show switch',
+    'Relógio e NTP': 'show sntp-client',
+    'Backup da configuração (TFTP/arquivo)': 'upload configuration <ip> <arquivo> vr VR-Mgmt',
+    'Criar usuário administrador': 'create account admin <user> <senha>',
+    'Ligar o SSH': 'enable ssh2',
+  };
+  for (const x of rows) if (x.extreme === undefined) x.extreme = EXT[x.task] || '';
 
   const data = { vendors: V, rows, cats: [...new Set(rows.map((x) => x.cat))] };
   if (typeof module !== 'undefined' && module.exports) module.exports = data; else root.CMD_GUIDE = data;
