@@ -236,9 +236,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 
 /* guia de comandos */
 dialog:has(.cmdg-scroll) { width: min(1180px, 96vw); max-width: 96vw; }
-.cmdg-top { display: grid; grid-template-columns: 1fr 220px; gap: 8px; }
+.cmdg-top { display: grid; grid-template-columns: 1fr 230px 200px; gap: 8px; }
+.cmdg-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cmdg-who select { width: 210px; }
 .cmdg-vend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.cmdg-scroll { max-height: calc(100vh - 400px); min-height: 150px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.cmdg-scroll { flex: 1 1 0; min-height: 130px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 table.cmdg { border-collapse: collapse; width: 100%; font-size: 12px; }
 table.cmdg th { position: sticky; top: 0; background: var(--panel2); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); z-index: 1; }
 table.cmdg td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -250,5 +252,19 @@ table.cmdg tr.cmdg-cat td { background: var(--panel2); color: var(--accent); fon
 .cmdg-bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: stretch; }
 .cmdg-edit { font-family: Consolas, monospace; font-size: 12px; resize: vertical; min-height: 52px; }
 .cmdg-btns { display: grid; gap: 6px; align-content: start; }
-dialog:has(.cmdg-scroll) .dlg-body { max-height: calc(100vh - 110px); }
+dialog[open]:has(.cmdg-scroll) { display: flex; flex-direction: column; height: 94vh; max-height: 94vh; overflow: hidden; }
+dialog:has(.cmdg-scroll) .dlg-body { flex: 1 1 0; min-height: 0; max-height: none; display: flex; flex-direction: column; }
+dialog:has(.cmdg-scroll) .dlg-body > :not(.cmdg-scroll) { flex: none; }
 .cmdg-btns button { min-height: 32px; white-space: nowrap; }
+table.cmdg td.cmdg-task { cursor: pointer; }
+table.cmdg td.cmdg-task:hover { color: var(--accent); }
+table.cmdg td.cmdg-what { color: var(--muted); min-width: 220px; }
+table.cmdg tr.cmdg-sel td { background: rgba(79, 140, 255, .14); }
+.cmdg-help { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; line-height: 1.45; min-height: 38px; max-height: 150px; overflow: auto; }
+.cmdg-vars { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.cmdg-vars:empty { display: none; }
+.risk { margin-left: 8px; font-size: 11px; font-weight: 600; }
+.risk-warn { color: var(--warn); }
+.risk-bad { color: var(--danger); }
+@media (max-width: 760px) { .cmdg-top { grid-template-columns: 1fr; } }
+.cmdg-q { color: var(--muted); font-size: 11px; }

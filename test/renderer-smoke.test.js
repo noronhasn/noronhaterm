@@ -340,3 +340,28 @@ test('renderer: reconectar durante a tentativa desiste da antiga, e a falha dela
   calls[0].rej(new Error('Tempo esgotado')); await tick();
   assert.equal(t.log.writes.length, n, 'a falha antiga não aparece na conexão nova');
 });
+
+test('renderer: guia de comandos abre, escolhe comando e só envia com os campos preenchidos', async () => {
+  const errors = []; const onRej = (e) => errors.push(e);
+  process.on('unhandledRejection', onRej);
+  try {
+    const t = await unlocked();
+    const sent = []; t.ctx.api.input = (id, d) => sent.push(d);
+    await quick(t, 'root@10.0.0.1');
+    const from = t.created.length;
+    t.byId('#btnCmds').onclick();
+    await tick();
+    const cell = t.created.slice(from).find((e) => e.className === 'cmdg-cmd' && e.children[0] && e.children[0].t === 'show ip route <ip>');
+    assert.ok(cell, 'a tabela tem o comando');
+    cell._handlers.click[0]();
+    const edit = t.created.slice(from).find((e) => e.className === 'cmdg-edit');
+    assert.equal(edit.value, 'show ip route <ip>');
+    findButton(t, 'Enviar ao terminal')._handlers.click[0]();
+    await tick();
+    assert.deepEqual(sent, [], 'com campo vazio não envia');
+    const input = t.created.slice(from).filter((e) => e.tag === 'input' && e._handlers.input).pop();
+    input.value = '8.8.8.8'; input._handlers.input[0]();
+    assert.equal(edit.value, 'show ip route 8.8.8.8');
+  } finally { process.off('unhandledRejection', onRej); }
+  assert.deepEqual(errors.map(String), []);
+});

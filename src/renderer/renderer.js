@@ -1855,53 +1855,155 @@ const NET_TOOLS = [
 ];
 const NET_LABEL = { ping: 'Ping', trace: 'Trace', mtr: 'MTR', dns: 'DNS', whois: 'Whois', nmap: 'Nmap', nmapsv: 'Nmap -sV', nmapsn: 'Nmap rede' };
 const NET_HINT = { whois: 'ex.: exemplo.com.br ou 200.1.2.3', dns: 'ex.: exemplo.com.br', nmapsn: 'ex.: 192.168.0.0/24', nmap: 'IP ou nome', nmapsv: 'IP ou nome' };
-// guia de comandos entre fabricantes: clique escolhe, dá para editar os <valores>, copiar ou enviar ao terminal ativo
+// guia de comandos: explica cada tarefa, preenche os <campos> uma vez para todos os fabricantes e reconhece o equipamento da aba aberta
+const cmdValues = {}; // o que foi digitado nos campos vale até fechar o NetDeck (a senha não fica guardada)
+const vendorMemo = () => { try { return JSON.parse(localStorage.getItem('cmdHostVendor') || '{}') || {}; } catch { return {}; } };
+function paneText(pane, n = 80) { // últimas linhas que estão na tela do terminal
+  try {
+    const b = pane.term.buffer.active; const end = b.baseY + b.cursorY; const out = [];
+    for (let i = Math.max(0, end - n); i <= end; i++) { const l = b.getLine(i); if (l) out.push(l.translateToString(true)); }
+    return out.join('\n');
+  } catch { return ''; }
+}
+function paneVendor(pane) { // { id, why } do equipamento da aba, ou null
+  const G = window.CMD_GUIDE;
+  if (!pane || !G) return null;
+  const saved = pane.hostId && vendorMemo()[pane.hostId];
+  if (saved && G.vendors.some((v) => v.id === saved)) return { id: saved, why: 'escolhido por você para este host' };
+  const seen = G.detectVendor(paneText(pane));
+  if (seen) return { id: seen, why: 'reconhecido pela tela do terminal' };
+  const x = pane.hostId && hostById(pane.hostId);
+  const text = x ? [x.name, ...(x.tags || []), x.notes].join(' ').toLowerCase() : '';
+  const byName = G.vendors.find((v) => text.includes(v.id));
+  return byName ? { id: byName.id, why: 'pelo nome ou tag do host' } : null;
+}
+const RISK = { muda: ['Altera o equipamento', 'risk-warn'], derruba: ['Cuidado: pode cortar tráfego ou o seu acesso', 'risk-bad'] };
+
 $('#btnCmds').onclick = async () => {
-  const G = (typeof window !== 'undefined' && window.CMD_GUIDE) || { vendors: [], rows: [], cats: [] };
+  const G = window.CMD_GUIDE;
+  const pane = activePane;
+  const found = paneVendor(pane);
+  const nameOf = (id) => G.vendors.find((v) => v.id === id).name;
   const saved = (() => { try { return JSON.parse(localStorage.getItem('cmdVendors') || 'null'); } catch { return null; } })();
   const on = new Set(saved && saved.length ? saved : G.vendors.map((v) => v.id));
-  const search = h('input', { placeholder: 'Buscar tarefa ou comando (ex.: vlan, ospf, backup)…' });
+  let cur = null; // { row, vendor } escolhido
+
+  const search = h('input', { placeholder: 'Buscar: vlan, sinal da fibra, "display ospf peer"…' });
+  const probSel = h('select', { title: 'Mostra o passo a passo para o problema' }, [h('option', { value: '' }, '🩺 Estou com um problema…'), ...G.problems.map((p, i) => h('option', { value: String(i) }, p.name))]);
   const catSel = h('select', {}, [h('option', { value: '' }, 'Todas as categorias'), ...G.cats.map((c) => h('option', { value: c }, c))]);
-  const body = h('div', { class: 'cmdg-scroll' });
-  const edit = h('textarea', { class: 'cmdg-edit', rows: 3, placeholder: 'Clique em um comando da tabela. Troque os <valores> aqui antes de copiar ou enviar.' });
+  const vendSel = h('select', {}, [h('option', { value: '' }, 'Comparar fabricantes'), ...G.vendors.map((v) => h('option', { value: v.id }, v.name))]);
+  vendSel.value = found ? found.id : '';
+  const vendInfo = h('span', { class: 'muted' }, found ? '✓ ' + found.why : '');
   const checks = h('div', { class: 'cmdg-vend' }, G.vendors.map((v) => {
     const cb = h('input', { type: 'checkbox', checked: on.has(v.id), onchange: () => { if (cb.checked) on.add(v.id); else on.delete(v.id); try { localStorage.setItem('cmdVendors', JSON.stringify([...on])); } catch { /* ignora */ } render(); } });
     return h('label', { class: 'check' }, cb, v.name);
   }));
-  const render = () => {
-    const q = search.value.trim().toLowerCase();
-    const vs = G.vendors.filter((v) => on.has(v.id));
-    const rows = G.rows.filter((x) => (!catSel.value || x.cat === catSel.value)
-      && (!q || x.task.toLowerCase().includes(q) || x.cat.toLowerCase().includes(q) || vs.some((v) => String(x[v.id] || '').toLowerCase().includes(q))));
-    const head = h('tr', {}, [h('th', {}, 'Tarefa'), ...vs.map((v) => h('th', {}, v.name))]);
+  const body = h('div', { class: 'cmdg-scroll' });
+  const help = h('div', { class: 'cmdg-help' });
+  const fields = h('div', { class: 'cmdg-vars' });
+  const edit = h('textarea', { class: 'cmdg-edit', rows: 3, placeholder: 'Clique em um comando para ver a explicação e preencher os campos.' });
+
+  const refill = () => { edit.value = G.toSend(G.fill(cur.row[cur.vendor], cmdValues)); };
+  const showHelp = () => {
+    if (!cur) { help.replaceChildren(h('span', { class: 'muted' }, 'Clique em uma tarefa ou comando para ver o que ele faz e o que olhar no resultado.')); fields.replaceChildren(); return; }
+    const { row, vendor } = cur;
+    const cmd = vendor ? row[vendor] : '';
+    help.replaceChildren(
+      h('div', {}, h('b', {}, row.task), vendor ? h('span', { class: 'muted' }, ' · ' + nameOf(vendor)) : '', row.risk ? h('span', { class: 'risk ' + RISK[row.risk][1] }, RISK[row.risk][0]) : ''),
+      h('div', {}, h('b', {}, 'O que faz: '), row.what),
+      h('div', {}, h('b', {}, 'O que olhar: '), row.look),
+      ...(cmd ? G.notes(cmd).map((n) => h('div', { class: 'muted' }, 'Observação: ' + n)) : []),
+      ...(cmd && !G.isChecked(row, vendor) ? [h('div', { class: 'muted' }, 'Não achei este comando em manual público da Datacom. Se o equipamento recusar, digite o começo e "?" para ver as opções da sua versão.')] : []),
+    );
+    const list = cmd ? G.vars(cmd) : [];
+    const inputs = {};
+    fields.replaceChildren(...list.map((k) => {
+      const [label, hint] = G.varInfo[k];
+      const i = inputs[k] = h('input', { type: k === 'senha' ? 'password' : 'text', value: cmdValues[k] || '', placeholder: hint, autocomplete: 'off' });
+      i.addEventListener('input', () => {
+        cmdValues[k] = i.value.trim();
+        G.syncMask(cmdValues, k); // máscara e prefixo andam juntos
+        for (const o of ['mascara', 'prefixo']) if (o !== k && inputs[o] && cmdValues[o]) inputs[o].value = cmdValues[o];
+        refill();
+      });
+      return field(label, i);
+    }));
+  };
+  const pick = (row, vendor) => {
+    cur = { row, vendor };
+    if (vendor) refill(); else edit.value = '';
+    showHelp(); render();
+    const first = fields.querySelector('input'); if (first) first.focus();
+  };
+
+  function render() {
+    const one = vendSel.value;
+    checks.hidden = !!one;
+    const vs = G.vendors.filter((v) => (one ? v.id === one : on.has(v.id)));
+    const prob = probSel.value === '' ? null : G.problems[Number(probSel.value)];
+    catSel.disabled = !!prob;
+    const base = prob ? prob.tasks.map((t) => G.rows.find((x) => x.task === t)) : G.rows.filter((x) => !catSel.value || x.cat === catSel.value);
+    const rows = G.search(search.value, base);
+    const grouped = !prob && !search.value.trim();
     const trs = [];
     let last = '';
-    for (const x of rows) {
-      if (x.cat !== last) { last = x.cat; trs.push(h('tr', { class: 'cmdg-cat' }, h('td', { colspan: String(vs.length + 1) }, x.cat))); }
-      trs.push(h('tr', {}, [h('td', { class: 'cmdg-task' }, x.task), ...vs.map((v) => {
-        const c = x[v.id];
-        return c ? h('td', { class: 'cmdg-cmd', title: 'Clique para escolher', onclick: () => { edit.value = c; edit.focus(); } }, c) : h('td', { class: 'cmdg-none' }, '—');
-      })]));
+    rows.forEach((x, n) => {
+      if (grouped && x.cat !== last) { last = x.cat; trs.push(h('tr', { class: 'cmdg-cat' }, h('td', { colspan: String(vs.length + (one ? 2 : 1)) }, x.cat))); }
+      const sel = cur && cur.row === x;
+      trs.push(h('tr', { class: sel ? 'cmdg-sel' : '' }, [
+        h('td', { class: 'cmdg-task', title: 'Clique para ver a explicação', onclick: () => pick(x, one && x[one] ? one : '') }, prob && !search.value.trim() ? (n + 1) + 'º  ' + x.task.replace(/^\d+\. /, '') : x.task, x.risk ? h('span', { class: 'risk ' + RISK[x.risk][1], title: RISK[x.risk][0] }, x.risk === 'derruba' ? '⚠' : '✎') : ''),
+        ...vs.map((v) => (x[v.id] ? h('td', { class: 'cmdg-cmd', title: x.what, onclick: () => pick(x, v.id) }, x[v.id], G.isChecked(x, v.id) ? '' : h('span', { class: 'cmdg-q', title: 'A conferir no equipamento' }, ' (?)')) : h('td', { class: 'cmdg-none' }, '—'))),
+        one ? h('td', { class: 'cmdg-what' }, x.what) : '',
+      ]));
+    });
+    if (!rows.length) { body.replaceChildren(h('div', { class: 'muted', style: 'padding:12px' }, 'Nada encontrado. Tente uma palavra só, ou troque a categoria.')); return; }
+    const top = body.scrollTop;
+    body.replaceChildren(h('table', { class: 'cmdg' }, [h('thead', {}, h('tr', {}, [h('th', {}, 'Tarefa'), ...vs.map((v) => h('th', {}, v.name)), one ? h('th', {}, 'Para que serve') : ''])), h('tbody', {}, trs)]));
+    body.scrollTop = top;
+  }
+  const again = () => { body.scrollTop = 0; render(); };
+  search.oninput = again; catSel.onchange = again;
+  probSel.onchange = () => { search.value = ''; cur = null; edit.value = ''; showHelp(); again(); };
+  vendSel.onchange = () => {
+    vendInfo.textContent = '';
+    if (vendSel.value && pane && pane.hostId) { // lembra a escolha para este host
+      try { localStorage.setItem('cmdHostVendor', JSON.stringify({ ...vendorMemo(), [pane.hostId]: vendSel.value })); vendInfo.textContent = '✓ vou lembrar para ' + pane.name; } catch { /* ignora */ }
     }
-    body.replaceChildren(h('table', { class: 'cmdg' }, [h('thead', {}, head), h('tbody', {}, trs)]));
-    if (!rows.length) body.replaceChildren(h('div', { class: 'muted' }, 'Nada encontrado.'));
+    if (cur) { cur.vendor = vendSel.value ? (cur.row[vendSel.value] ? vendSel.value : '') : cur.vendor; if (cur.vendor) refill(); else edit.value = ''; showHelp(); }
+    again();
   };
-  search.oninput = render; catSel.onchange = render;
-  const toTerm = () => {
-    const t = edit.value.trim();
+
+  const missing = (t) => { // campo que ficou sem preencher
+    const left = G.vars(t);
+    if (left.length) toast('Preencha antes: ' + left.map((k) => (G.varInfo[k] || [k])[0]).join(', '));
+    return left.length > 0;
+  };
+  const toTerm = async () => {
+    const t = G.toSend(edit.value.trim());
     if (!t) { toast('Escolha um comando na tabela'); return; }
-    if (!activePane || !activePane.connected) { toast('Abra uma sessão conectada para enviar'); return; }
-    api.input(activePane.sid, t.replace(/\r?\n/g, '\r')); // não aperta Enter no final: você confere e aperta
-    const fechar = document.querySelector('dialog[open] .dlg-foot button'); if (fechar) fechar.click();
+    if (missing(t)) return;
+    if (!pane || !pane.connected) { toast('Abra uma sessão conectada para enviar'); return; }
+    const now = paneVendor(pane);
+    const lines = t.split('\n').length;
+    const why = [];
+    if (cur && cur.vendor && now && now.id !== cur.vendor) why.push(`O comando é de ${nameOf(cur.vendor)}, mas esta aba parece ser ${nameOf(now.id)}.`);
+    if (cur && cur.row.risk === 'derruba') why.push('Este comando pode cortar tráfego ou o seu acesso.');
+    if (cur && cur.row.risk && lines > 1) why.push(`São ${lines} linhas: todas menos a última são executadas na hora.`);
+    if (why.length && !await confirmBox(`${why.join(' ')} Enviar para ${pane.name}?`, 'Enviar mesmo assim')) return;
+    if (!pane.connected) { toast('A sessão caiu antes do envio'); return; }
+    api.input(pane.sid, t.replace(/\n/g, '\r')); // não aperta Enter no final: você confere e aperta
+    const fechar = [...body.closest('dialog').querySelectorAll('.dlg-foot button')].pop(); if (fechar) fechar.click();
   };
   const bar = h('div', { class: 'cmdg-bar' }, [edit, h('div', { class: 'cmdg-btns' }, [
-    h('button', { type: 'button', onclick: async () => { if (edit.value.trim()) { await clipCopy(edit.value); toast('Copiado'); } else toast('Escolha um comando na tabela'); } }, 'Copiar'),
-    h('button', { type: 'button', class: 'primary', onclick: toTerm }, 'Enviar ao terminal'),
+    h('button', { type: 'button', onclick: async () => { const t = G.toSend(edit.value.trim()); if (t) { await clipCopy(t); toast('Copiado', true); } else toast('Escolha um comando na tabela'); } }, 'Copiar'),
+    h('button', { type: 'button', class: 'primary', onclick: () => { toTerm().catch((e) => toast(errMsg(e))); } }, 'Enviar ao terminal'),
   ])]);
-  render();
-  await dialog('📖 Guia de comandos', [h('div', { class: 'cmdg-top' }, [search, catSel]), checks, body, bar,
-    h('div', { class: 'muted' }, 'Troque o que está entre < > pelo seu valor. O comando enviado não dá Enter: confira e aperte você. Datacom é DmOS e Extreme é EXOS (confira na sua versão).')],
-  [{ label: 'Fechar', onClick: (c) => c(true) }]);
+  showHelp(); render();
+  await dialog('📖 Guia de comandos', [
+    h('div', { class: 'cmdg-top' }, [search, probSel, catSel]),
+    h('div', { class: 'cmdg-who' }, [h('span', {}, 'Meu equipamento:'), vendSel, vendInfo]), checks, body, help, fields, bar,
+    h('div', { class: 'muted' }, 'O último Enter é seu: confira o comando no terminal e aperte. ✎ altera o equipamento · ⚠ pode cortar tráfego ou o seu acesso · (?) a conferir no equipamento.')],
+  [{ label: 'Fechar', onClick: (c) => c(true) }], { onClose: () => { delete cmdValues.senha; } });
 };
 if (MOBILE) { $('#btnNeigh').remove(); $('#btnNet').remove(); $('#btnLocal').remove(); $('#btnLocalPick').remove(); }
 else {

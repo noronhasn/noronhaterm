@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.4.51",
+    "date": "2026-12-26",
+    "itens": [
+      "Guia de comandos: cada tarefa explica o que o comando faz, o que olhar no resultado e se ele altera o equipamento ou pode cortar tráfego",
+      "Guia de comandos: reconhece o equipamento da aba aberta (ou lembra o que você escolher) e mostra só os comandos dele",
+      "Guia de comandos: campos para IP, interface, VLAN etc., preenchidos uma vez para todos os fabricantes; máscara e prefixo se completam",
+      "Guia de comandos: \"Estou com um problema\" mostra o passo a passo (cliente sem internet, porta caiu, BGP não sobe, suspeita de loop…)",
+      "Guia de comandos: busca sem acento, em qualquer ordem e por comando de outro fabricante (digite \"display ospf peer\" e veja o equivalente)",
+      "Guia de comandos: avisa antes de enviar comando perigoso, de outro fabricante ou com campo vazio, e as observações não vão mais para o terminal",
+      "Guia de comandos: 25 tarefas novas (LACP, erros, MAC, STP, VRRP, MPLS, IPv6, MTU…), BGP completado para MikroTik e Extreme e correções para Datacom e MikroTik"
+    ]
+  },
+  {
     "version": "0.4.50",
     "date": "2026-12-26",
     "itens": [
