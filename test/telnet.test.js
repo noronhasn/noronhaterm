@@ -68,3 +68,30 @@ test('telnet: sessão real contra servidor local (eco + CRLF + comando inicial)'
   assert.ok(rx.includes(Buffer.from('show ver')), 'comando inicial enviado');
   assert.ok(rx.includes(Buffer.from([255, 253, 1])), 'respondeu DO ECHO ao WILL ECHO');
 });
+
+test('telnet: com jump host usa o canal dele e nunca conecta direto', async () => {
+  const { Duplex } = require('stream');
+  let direct = 0; let closed = 0; const sent = [];
+  const srv = net.createServer(() => { direct++; });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const stream = new Duplex({ read() {}, write(b, _e, cb) { sent.push(b.toString()); cb(); } });
+  const out = []; let ended = 0;
+  const sess = new TelnetSession({
+    host: { address: '127.0.0.1', port: srv.address().port, telnetEnter: 'crlf', jumpChain: [{ address: 'x' }] },
+    onData: (d) => out.push(...d), onClose: () => { ended++; }, onStatus() {}, openTunnel: async () => ({ stream, close: () => { closed++; } }),
+  });
+  await sess.start();
+  stream.push('login: ');
+  sess.write('admin\r');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(Buffer.from(out).toString(), 'login: ');
+  assert.deepEqual(sent, ['admin\r\n']);
+  stream.destroy();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(ended, 1); assert.ok(closed >= 1, 'fecha o jump host junto');
+  assert.equal(direct, 0);
+  const bad = new TelnetSession({ host: { address: '127.0.0.1', port: srv.address().port, jumpChain: [{}] }, onData() {}, onClose() {}, onStatus() {}, openTunnel: async () => { throw new Error('jump fora'); } });
+  await assert.rejects(bad.start(), /jump fora/);
+  assert.equal(direct, 0, 'jump host falhou: não tenta direto');
+  srv.close();
+});

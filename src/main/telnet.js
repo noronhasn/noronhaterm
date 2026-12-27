@@ -80,7 +80,9 @@ const escapeIac = (buf) => {
 };
 
 class TelnetSession {
-  constructor({ host, cols, rows, onData, onClose, onStatus }) {
+  // openTunnel(): abre o caminho pelo jump host e devolve { stream, close } (ver ssh.js). Fica de fora no Android.
+  constructor({ host, cols, rows, onData, onClose, onStatus, openTunnel }) {
+    this.openTunnel = openTunnel;
     this.host = host;
     this.cols = cols || 80;
     this.rows = rows || 24;
@@ -90,13 +92,24 @@ class TelnetSession {
     this.enter = host.telnetEnter === 'crnul' ? '\r\0' : '\r\n';
   }
 
-  start() {
+  async start() {
+    let via = null;
+    if ((this.host.jumpChain || []).length) {
+      if (this.openTunnel) {
+        via = await this.openTunnel();
+        this.tunnel = via;
+        if (this.closed) { via.close(); throw new Error('Conexão cancelada'); } // fechou a aba enquanto o jump host conectava
+      } else this.onStatus('Aviso: aqui o Telnet não passa pelo jump host; conectando direto');
+    }
+    try { await this._open(via && via.stream); } catch (e) { if (via) via.close(); throw e; }
+  }
+
+  _open(stream) {
     return new Promise((resolve, reject) => {
       let connected = false;
-      const sock = net.connect({ host: normalizeAddress(this.host.address), port: this.host.port || 23 });
+      const sock = stream || net.connect({ host: normalizeAddress(this.host.address), port: this.host.port || 23 });
       this.sock = sock;
-      sock.setKeepAlive(true, 15000);
-      sock.setTimeout(20000);
+      if (!stream) { sock.setKeepAlive(true, 15000); sock.setTimeout(20000); }
       this.parser = new TelnetParser({
         onData: (d) => this.onData(d),
         onReply: (b) => sock.write(b),
@@ -107,17 +120,19 @@ class TelnetSession {
         },
       });
       this.parser.onNaws = () => this._sendNaws();
-      sock.once('connect', () => {
+      const ready = () => {
         connected = true;
-        sock.setTimeout(0);
+        if (!stream) sock.setTimeout(0);
         this.onStatus(`Telnet conectado a ${this.host.address}:${this.host.port || 23}`);
         resolve();
         (this.host.startupCommands || []).forEach((c, i) => setTimeout(() => this.write(c + '\r'), 300 * (i + 1)));
-      });
+      };
+      if (!stream) sock.once('connect', ready);
       sock.on('data', (d) => this.parser.feed(d));
       sock.on('timeout', () => { sock.destroy(new Error('Tempo esgotado ao conectar')); });
       sock.on('error', (e) => { if (!connected) reject(e); else if (!this.closed) this.onStatus('Erro: ' + e.message); });
-      sock.on('close', () => { if (!connected) reject(new Error('Conexão cancelada')); if (!this.closed) { this.closed = true; this.onClose('Conexão encerrada'); } });
+      sock.on('close', () => { if (!connected) reject(new Error('Conexão cancelada')); if (this.tunnel) this.tunnel.close(); if (!this.closed) { this.closed = true; this.onClose('Conexão encerrada'); } });
+      if (stream) ready(); // pelo jump host o canal já chega aberto
     });
   }
 
@@ -139,7 +154,7 @@ class TelnetSession {
     if (this.parser && this.parser.weWill.has(OPT_NAWS)) this._sendNaws();
   }
 
-  close() { this.closed = true; this.sock && this.sock.destroy(); }
+  close() { this.closed = true; if (this.sock) this.sock.destroy(); if (this.tunnel) this.tunnel.close(); }
 }
 
 module.exports = { TelnetSession, TelnetParser, escapeIac };

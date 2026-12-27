@@ -268,3 +268,13 @@ table.cmdg tr.cmdg-sel td { background: rgba(79, 140, 255, .14); }
 .risk-bad { color: var(--danger); }
 @media (max-width: 760px) { .cmdg-top { grid-template-columns: 1fr; } }
 .cmdg-q { color: var(--muted); font-size: 11px; }
+.pane.bc { border-color: var(--danger); }
+.bc-list { display: grid; gap: 6px; max-height: 40vh; overflow: auto; }
+.risky-list { display: grid; gap: 8px; max-height: 32vh; overflow: auto; border: 1px solid var(--danger); border-radius: 6px; padding: 8px 10px; }
+.risky-list code { display: block; font-family: Consolas, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+.risky-list code.bad { color: var(--danger); font-weight: 600; }
+.findbar { position: absolute; z-index: 6; display: flex; align-items: center; gap: 6px; padding: 5px 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+.findbar[hidden] { display: none; }
+.findbar input { width: 200px; }
+.findbar .muted { min-width: 44px; text-align: center; font-size: 12px; }
+.findbar button { padding: 3px 8px; }

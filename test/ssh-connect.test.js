@@ -3,7 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const net = require('net');
-const { SshSession, connectOnly, explainError } = require('../src/main/ssh');
+const { SshSession, openTunnel, connectOnly, explainError } = require('../src/main/ssh');
+const { TelnetSession } = require('../src/main/telnet');
 const { Server } = require('ssh2');
 const keys = require('../src/core/keys');
 
@@ -112,4 +113,24 @@ test('ssh: connectOnly falha sem deixar conexão aberta', async (t) => {
 test('ssh: a dica de algoritmos antigos aparece também para cifra e MAC', () => {
   assert.match(explainError(new Error('Handshake failed: no matching C->S cipher'), { legacyAlgorithms: false }).message, /Permitir algoritmos antigos/);
   assert.match(explainError(new Error('Handshake failed: no matching S->C MAC'), { legacyAlgorithms: false }).message, /Permitir algoritmos antigos/);
+});
+
+test('telnet pelo jump host SSH: chega no equipamento e, se a porta não abre, explica', async (t) => {
+  const jump = await server(t, okPassword, { forward: true });
+  let got = ''; const from = [];
+  const eq = net.createServer((s) => { from.push(s.remotePort); s.write('Username:'); s.on('data', (d) => { got += d; }); s.on('error', () => {}); });
+  await new Promise((r) => { eq.listen(0, '127.0.0.1', r); });
+  t.after(() => eq.close());
+  const jumpChain = [{ address: '127.0.0.1', port: jump.port, identity: { username: 'u', password: 'segredo' } }];
+  const port = eq.address().port;
+  let out = '';
+  const s = new TelnetSession({ host: { address: '127.0.0.1', port, telnetEnter: 'crlf', jumpChain }, onData: (d) => { out += d; }, onClose() {}, onStatus() {},
+    openTunnel: () => openTunnel({ jumpChain, address: '127.0.0.1', port, onStatus() {}, hostKeys: trusted, prompt: async () => null }) });
+  t.after(() => s.close());
+  await s.start();
+  await until(() => out.includes('Username:'));
+  s.write('admin\r');
+  await until(() => got === 'admin\r\n');
+  assert.equal(jump.got.conns, 1);
+  assert.equal(from.length, 1);
 });

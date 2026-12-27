@@ -123,7 +123,13 @@ Botão **🌐 Rede** na barra de cima: escolha o destino e **Ping**, **Tracerout
 - **🌐 Rede** ganhou DNS (nslookup), Whois (embutido) e Nmap (portas, versões, descoberta de equipamentos). O Nmap precisa estar instalado.
 - Cada versão tem suas novidades em `src/changelog.json` (a primeira entrada deve ser a versão do `package.json`; há um teste que confere). O app mostra o que mudou na primeira abertura depois de atualizar, avisa quando há versão nova no Releases, e o texto da página de downloads vem desse mesmo arquivo.
 
+## Multi-exec e reconexão
+- **Multi-exec**: o botão abre a lista das conexões e você marca quem recebe. Comando que apaga, derruba ou reinicia pede confirmação antes do Enter. A lista de comandos perigosos cobre os casos comuns, não todos: confira sempre os equipamentos marcados.
+- **Reconexão automática** (SSH e Telnet, desliga em ⋯): só em falha de rede, por até 15 minutos. Enter reconecta na hora; Ctrl+C para. Não existe no Android.
+- **Telnet pelo jump host**: entra por SSH no jump host e abre o Telnet a partir dele. No Android o Telnet continua direto.
+
 ## Atalhos e mouse
+- **Ctrl+F** busca no terminal (dentro do vim/less use Ctrl+Shift+F); Enter vai para o resultado anterior, Shift+Enter para o próximo.
 - Selecionar com o mouse copia; botão direito cola (desligue em **Aa**). Ctrl+Shift+C / Ctrl+Shift+V continuam funcionando.
 - **Ctrl+L** terminal local · **Ctrl+1…5** abas 1 a 5 · **Ctrl+R** reconecta quando a sessão caiu (conectada, é a busca de histórico do shell) · **Ctrl+Shift+R** reconecta sempre · Ctrl+Tab próxima aba · Ctrl+Shift+D/E divide · Ctrl+Shift+W fecha o painel.
 

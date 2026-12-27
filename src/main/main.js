@@ -11,7 +11,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { Vault } = require('../core/vault');
 const { Store } = require('../core/store');
-const { SshSession, connectOnly } = require('./ssh');
+const { SshSession, connectOnly, openTunnel: sshTunnel } = require('./ssh');
 const { TelnetSession } = require('./telnet');
 const { SerialSession, listPorts } = require('./serial');
 const { BackupScheduler, restoreVault } = require('./backup');
@@ -153,7 +153,7 @@ function adhocHost(a) {
   };
 }
 
-function buildSession(resolved, cols, rows, id) {
+function buildSession(resolved, cols, rows, id, auto) {
   if (resolved.protocol === 'rdp' || resolved.protocol === 'ftp') throw new Error('Este host não abre em terminal: dê duplo clique nele na lista');
   const common = {
     host: resolved, cols, rows,
@@ -165,12 +165,17 @@ function buildSession(resolved, cols, rows, id) {
     const l = sessionLog.open({ name: resolved.name, address: resolved.address || (resolved.serial && resolved.serial.port), protocol: resolved.protocol });
     if (l) { logs.set(id, l); send('session:status', id, 'Gravando log em ' + l.file); }
   }
+  // reconexão automática não abre janela pedindo senha a cada tentativa: para e deixa o usuário reconectar
+  const prompt = auto ? async () => { throw new Error('Este host pede usuário, senha ou código para entrar'); } : askRenderer;
   if (resolved.protocol === 'tool') return new ToolSession(common);
   if (resolved.protocol === 'local') return new LocalShellSession({ ...common, shell: resolveShell(resolved.shell) || undefined });
   if (resolved.protocol === 'mactelnet') return new (require('./mactelnet').MacTelnetSession)({ ...common, prompt: askRenderer });
-  if (resolved.protocol === 'telnet') return new TelnetSession(common);
+  if (resolved.protocol === 'telnet') {
+    const openTunnel = () => sshTunnel({ jumpChain: resolved.jumpChain, address: resolved.address, port: resolved.port || 23, onStatus: common.onStatus, hostKeys, prompt });
+    return new TelnetSession({ ...common, openTunnel });
+  }
   if (resolved.protocol === 'serial') return new SerialSession(common);
-  return new SshSession({ ...common, hostKeys, prompt: askRenderer });
+  return new SshSession({ ...common, hostKeys, prompt });
 }
 
 // fecha tudo antes de sair: sessões, logs (com a linha de encerramento) e cofre
@@ -320,18 +325,20 @@ function registerIpc() {
   ipcMain.handle('keys:publicKey', (_e, id) => requireStore()._need(requireStore()._key(id), 'Chave').publicKey);
 
   ipcMain.handle('rdp:open', (_e, hostId) => rdp.launch(requireStore().resolveHost(hostId)));
-  ipcMain.handle('session:open', async (_e, { id, hostId, adhoc, cols, rows }) => {
+  ipcMain.handle('session:open', async (_e, { id, hostId, adhoc, cols, rows, auto }) => {
     const st = requireStore();
     // o id vem da interface (a aba já existe e recebe os eventos desde o primeiro byte)
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id) || sessions.has(id)) throw new Error('Identificador de sessão inválido');
     const resolved = hostId ? st.resolveHost(hostId) : adhocHost(adhoc || {});
-    const s = buildSession(resolved, cols, rows, id);
+    const s = buildSession(resolved, cols, rows, id, auto === true);
     sessions.set(id, s);
     try {
       await s.start();
       if (s.cancelled) throw new Error('Conexão cancelada'); // a aba foi fechada enquanto conectava
     } catch (e) {
+      const l = logs.get(id);
       sessions.delete(id); closeLog(id, 'falha ao conectar');
+      if (auto === true && l) fs.unlink(l.file, () => {}); // tentativa automática que falhou não deixa um arquivo de log para trás
       try { s.close(); } catch { /* ignora */ }
       throw new Error(e.message || String(e));
     }

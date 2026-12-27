@@ -44,9 +44,10 @@ function setup() {
     serversApply: async () => ({}), serversPickRoot: async () => '/tmp/r', serversAddresses: async () => ['192.168.0.10'],
   };
 
+  const terms = [];
   class Terminal {
     constructor() { this.cols = 80; this.rows = 24; }
-    loadAddon() {} open() { this.opened = true; } onData() {} onResize() {} onSelectionChange() {} attachCustomKeyEventHandler() {}
+    loadAddon() {} open() { this.opened = true; } onData(f) { terms.push(this); this.type = f; this.line = ''; this.buffer = { active: { type: 'normal', baseY: 0, cursorY: 0, length: 1, getLine: () => ({ isWrapped: false, translateToString: () => this.line }) } }; } onResize() {} onSelectionChange() {} attachCustomKeyEventHandler() {}
     writeln(m) { log.writes.push(m); } write() {} dispose() { this.disposed = true; } focus() {}
   }
   const winListeners = {};
@@ -72,7 +73,7 @@ function setup() {
   vm.runInContext(fs.readFileSync(path.join(dir, 'layout.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(dir, 'commands.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(dir, 'renderer.js'), 'utf8'), ctx);
-  return { ctx, byId, created, log, events, winListeners };
+  return { ctx, byId, created, log, events, winListeners, terms };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -364,4 +365,109 @@ test('renderer: guia de comandos abre, escolhe comando e só envia com os campos
     assert.equal(edit.value, 'show ip route 8.8.8.8');
   } finally { process.off('unhandledRejection', onRej); }
   assert.deepEqual(errors.map(String), []);
+});
+
+// três sessões abertas; o multi-exec ligado só nas duas primeiras
+async function multi() {
+  const t = await unlocked();
+  const sent = []; t.ctx.api.input = (id, d) => sent.push([t.log.open.findIndex((o) => o.id === id), d]);
+  for (const a of ['root@10.0.0.1', 'root@10.0.0.2', 'root@10.0.0.3']) await quick(t, a);
+  t.winListeners.keydown.at(-1)(ev({ ctrlKey: true, code: 'Digit1' }));
+  t.byId('#btnBroadcast').onclick();
+  await tick();
+  const boxes = t.created.filter((e) => e.tag === 'label' && e.className === 'check').slice(-3).map((l) => l.children[0]);
+  assert.deepEqual(boxes.map((b) => !!b.checked), [true, false, false], 'começa só com a aba atual marcada');
+  boxes[1].checked = true;
+  findButton(t, 'Ligar')._handlers.click[0]();
+  await tick();
+  return { t, sent, last: (label) => t.created.filter((e) => e.tag === 'button' && e.children.some((c) => c && c.t === label)).pop() };
+}
+
+test('multi-exec: só os marcados recebem; aba nova e resposta automática do terminal não entram', async () => {
+  const { t, sent } = await multi();
+  t.terms[0].type('d'); t.terms[0].type('\r');
+  assert.deepEqual(sent, [[0, 'd'], [1, 'd'], [0, '\r'], [1, '\r']]);
+  sent.length = 0;
+  t.terms[0].type('\x1b[24;80R'); // o terminal respondendo ao equipamento
+  t.terms[1].type('\x1b[?1;2c');
+  assert.deepEqual(sent, [[0, '\x1b[24;80R'], [1, '\x1b[?1;2c']]);
+  sent.length = 0;
+  await quick(t, 'root@10.0.0.4');
+  t.terms[3].type('x');
+  assert.deepEqual(sent, [[3, 'x']], 'aba aberta depois fica de fora');
+});
+
+test('multi-exec: undo interface não sai sem confirmação; cancelar apaga o texto e "só neste" roda em um', async () => {
+  const { t, sent, last } = await multi();
+  const cmd = 'undo interface Vlanif 100';
+  t.terms[0].type(cmd); sent.length = 0;
+  t.terms[0].type('\r'); await tick();
+  assert.deepEqual(sent, [], 'o Enter fica preso');
+  t.terms[0].type('\r'); // Enter repetido enquanto a pergunta está aberta
+  last('Cancelar')._handlers.click[0](); await tick();
+  assert.deepEqual(sent, [[0, '\x7f'.repeat(cmd.length)], [1, '\x7f'.repeat(cmd.length)]], 'só apaga, nunca manda Enter');
+
+  sent.length = 0;
+  t.terms[0].type(cmd); sent.length = 0;
+  t.terms[0].type('\r'); await tick();
+  last('Só em 10.0.0.1')._handlers.click[0](); await tick();
+  assert.deepEqual(sent, [[1, '\x7f'.repeat(cmd.length)], [0, '\r']]);
+
+  t.terms[0].type(cmd); sent.length = 0;
+  t.terms[0].type('\r'); await tick();
+  last('Enviar para os 2')._handlers.click[0](); await tick();
+  assert.deepEqual(sent, [[0, '\r'], [1, '\r']]);
+});
+
+test('multi-exec: comando perigoso vindo do histórico (seta) ou de texto colado também é barrado', async () => {
+  const { t, sent, last } = await multi();
+  t.terms[0].type('\x1b[A');
+  t.terms[0].line = '<SW-01>display version'; t.terms[1].line = '<SW-02>undo interface Vlanif 7'; // cada um tem o seu histórico
+  sent.length = 0;
+  t.terms[0].type('\r'); await new Promise((r) => setTimeout(r, 520));
+  assert.deepEqual(sent, [], 'o outro equipamento ia apagar a interface');
+  last('Cancelar')._handlers.click[0](); await tick();
+  assert.ok(sent.every(([, d]) => !d.includes('\r')));
+
+  t.terms[0].line = '<SW-01>'; t.terms[1].line = '<SW-02>'; sent.length = 0;
+  t.terms[0].type('system-view\rundo interface Vlanif 9\r'); await tick();
+  assert.deepEqual(sent, []);
+  last('Cancelar')._handlers.click[0](); await tick();
+  assert.deepEqual(sent, [], 'nada tinha sido digitado: nada a apagar');
+});
+
+test('multi-exec: equipamento que cai sai do grupo e o multi-exec desliga quando sobra um', async () => {
+  const { t, sent } = await multi();
+  t.events['session:close'](t.log.open[1].id, 'Conexão encerrada');
+  t.terms[0].type('x');
+  assert.deepEqual(sent, [[0, 'x']]);
+  assert.equal(t.byId('#btnBroadcast').textContent, 'Multi-exec');
+});
+
+test('reconexão: insiste quando a rede cai, para em erro de senha, e não volta depois de exit', async () => {
+  const t = await unlocked();
+  const timers = [];
+  await quick(t, 'root@10.0.0.1');
+  const real = t.ctx.setTimeout;
+  t.ctx.setTimeout = (f, ms) => (ms >= 5000 && ms <= 15000 ? timers.push(f) : real(f, ms));
+  t.terms[0].type('x');
+  const close = () => t.events['session:close'](t.log.open.at(-1).id, 'Conexão encerrada');
+  const okOpen = t.ctx.api.open;
+  close();
+  assert.equal(timers.length, 1, 'agendou');
+  t.log.writes.length = 0;
+  t.ctx.api.open = async (o) => { t.log.open.push(o); t.events['session:close'](o.id, 'Sessão fechada'); throw new Error('connect ECONNREFUSED 10.0.0.1:22'); };
+  timers.shift()(); await tick();
+  assert.equal(t.log.open.length, 2); assert.equal(t.log.open[1].auto, true);
+  assert.equal(timers.length, 1, 'rede: tenta de novo');
+  assert.deepEqual(t.log.writes, [], 'tentativa que falha não enche a tela');
+  t.ctx.api.open = async (o) => { t.log.open.push(o); throw new Error('All configured authentication methods failed'); };
+  timers.shift()(); await tick();
+  assert.equal(timers.length, 0, 'senha recusada: para, para não bloquear o usuário');
+  t.ctx.api.open = okOpen;
+  await new Promise((r) => real(r, 1050));
+  t.terms[0].type('\r'); await tick();
+  assert.equal(t.log.open.length, 4, 'Enter reconecta'); assert.equal(t.log.open[3].auto, false);
+  t.terms[0].type('exit'); t.terms[0].type('\r'); close();
+  assert.equal(timers.length, 0, 'saiu com exit: não volta sozinho');
 });

@@ -79,3 +79,30 @@ test('guia de comandos: reconhece o fabricante pela tela, sem confundir com avis
   is('sw-01#', null);
   is('', null);
 });
+
+test('multi-exec: reconhece comando que apaga, derruba ou reinicia, inclusive abreviado', () => {
+  for (const c of ['undo interface Vlanif 100', 'und int vlanif 100', 'no interface vlan 10', 'no int vl 10', 'no ip address', 'delete interfaces ge-0/0/1', 'del int ge-0/0/1', 'rollback 1',
+    '/interface vlan remove 3', '/interface/vlan/remove [find]', 'rem 0', '/ip address set [find] disabled=yes', 'shutdown', 'shut', 'sh', 'reload', 'reboot', 'reset saved-configuration', 'clear ip bgp *',
+    'request system reboot', '/system reset-configuration', 'write erase', 'erase startup-config', 'set interfaces ge-0/0/1 disable', 'disable ports 1', 'switchport trunk allowed vlan 10', 'sw tr all vl 10',
+    'switchport trunk allowed vlan remove 10', 'sudo rm -rf x', 'do reload', 'show version; reboot', 'default interface gi0/1', 'unconfigure switch', 'load override x']) assert.ok(G.danger(c), 'devia avisar: ' + c);
+  for (const c of ['', 'no', 'y', 'display current-configuration | include undo', 'dis cu int vlanif 100', 'show interfaces | match disable', 'sh run | i shutdown', '/interface print where disabled=yes', 'ping 8.8.8.8',
+    'interface Vlanif 100', 'description link shutdown', 'no shutdown', 'undo shutdown', 'no shut', 'undo terminal monitor', 'switchport trunk allowed vlan add 10', 'port trunk allow-pass vlan 10', 'ip address 10.0.0.1 24',
+    'save', 'commit', 'clear counters', 'exit', 'quit', 'nome']) assert.equal(G.danger(c), '', 'não devia avisar: ' + c);
+  assert.ok(G.danger('dis port 1', 'extreme'), 'no Extreme, dis é disable');
+  assert.equal(G.danger('dis port vlan', 'huawei'), '');
+});
+
+test('multi-exec: tira o prompt da linha da tela', () => {
+  for (const [line, cmd] of [['<SW-01>undo interface Vlanif 1', 'undo interface Vlanif 1'], ['[SW-01]undo interface X', 'undo interface X'], ['[~SW-01-Vlanif10]quit', 'quit'], ['sw01(config-if)#no ip address', 'no ip address'],
+    ['admin@mx204# delete interfaces ge-0/0/1', 'delete interfaces ge-0/0/1'], ['[admin@MikroTik] > /ip address remove 0', '/ip address remove 0'], ['[admin@MikroTik] /ip address> remove 0', 'remove 0'],
+    ['* X440-SW.12 # disable ports 1', 'disable ports 1'], ['root@srv:~$ rm -rf x', 'rm -rf x'], ['[root@srv ~]# reboot', 'reboot'], ['<SW-01>', ''], ['sw01#', '']]) assert.equal(G.commandOf(line), cmd, line);
+});
+
+test('multi-exec: acompanha o que foi digitado', () => {
+  const type = (...k) => k.reduce((s, d) => G.editLine(s, d), G.emptyLine());
+  assert.deepEqual(type('n', 'o', 'x', '\x7f', ' int'), { text: 'no int', unknown: false });
+  assert.deepEqual(type('abc', '\x15', 'x'), { text: 'x', unknown: false });
+  assert.deepEqual(type('\x1b[A'), { text: '', unknown: true }, 'seta para cima: a linha veio do histórico');
+  assert.equal(type('un\t').unknown, true);
+  assert.deepEqual(type('\x1b[A', '\x03'), { text: '', unknown: false });
+});

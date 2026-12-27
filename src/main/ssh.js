@@ -367,4 +367,16 @@ async function connectOnly(opts) {
   return s;
 }
 
-module.exports = { SshSession, connectOnly, parseForward, quote, fpOf, algorithmsFor, explainError };
+// Caminho pelo jump host para outro protocolo (Telnet): entra por SSH no último salto e abre um canal até o destino.
+async function openTunnel({ jumpChain, address, port, onStatus, hostKeys, prompt }) {
+  const s = new SshSession({ host: { ...jumpChain[jumpChain.length - 1], jumpChain: jumpChain.slice(0, -1) }, hostKeys, prompt, onStatus, onData() {}, onClose() {} });
+  const close = () => s.close();
+  try {
+    const conn = await s._connectChain();
+    onStatus(`Pelo jump host até ${address}:${port}...`);
+    const stream = await new Promise((res, rej) => conn.forwardOut('127.0.0.1', 0, normalizeAddress(address), port, (e, st) => (e ? rej(new Error(`O jump host não conseguiu chegar em ${address}:${port} (${e.message})`)) : res(st))));
+    return { stream, close };
+  } catch (e) { close(); throw e; }
+}
+
+module.exports = { SshSession, openTunnel, connectOnly, parseForward, quote, fpOf, algorithmsFor, explainError };

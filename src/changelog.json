@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.4.52",
+    "date": "2026-12-27",
+    "itens": [
+      "Multi-exec: agora você escolhe quais equipamentos recebem; aba aberta depois não entra sozinha",
+      "Multi-exec: comando que apaga, derruba ou reinicia (undo, no, delete, remove, shutdown, reload…) só sai depois de confirmar, com a lista dos equipamentos; dá para cancelar ou rodar só em um",
+      "Multi-exec: equipamento que cai sai do grupo, e as respostas automáticas do terminal não vão mais para os outros",
+      "Telnet: agora passa pelo jump host configurado no host ou na pasta (antes conectava direto)",
+      "Reconexão automática em SSH e Telnet quando a conexão cai: tenta por até 15 minutos; para se a senha for recusada e não volta se você saiu com exit. Desligue em ⋯ se preferir",
+      "Sessão caída: Enter reconecta",
+      "Buscar no terminal: Ctrl+F (no vim e no less, Ctrl+Shift+F)"
+    ]
+  },
+  {
     "version": "0.4.51",
     "date": "2026-12-26",
     "itens": [

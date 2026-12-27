@@ -108,7 +108,7 @@ const panes = new Map(); // sessionId -> painel (um terminal com sua conexão)
 const tabList = []; // abas; cada uma tem uma árvore de painéis
 let activeTab = null;
 let activePane = null; // painel com foco, sempre dentro da aba ativa
-let broadcast = false;
+let broadcast = false; // multi-exec ligado: vale só para os painéis marcados (pane.bc)
 
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name);
 const folderById = (id) => S.folders.find((f) => f.id === id);
@@ -697,6 +697,7 @@ $('#btnMore').onclick = () => {
       row('Log de sessão (gravar o terminal em arquivo)…', logDialog),
       row('Restaurar backup do cofre…', restoreDialog),
       row('Servidores TFTP / FTP…', serversDialog),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: autoReconnect(), onchange: (e) => { try { localStorage.setItem('autoReconnect', e.target.checked ? '1' : '0'); } catch { /* ignora */ } } }), 'Reconectar sozinho quando a conexão cair (SSH e Telnet)'),
       row('Novidades e atualizações…', whatsNewDialog),
     ]),
     row('Alterar senha…', async () => {
@@ -1006,10 +1007,12 @@ const mouseCopy = () => { try { return localStorage.getItem('mouseCopy') !== '0'
 
 // Atalhos do NetDeck. Ctrl+L terminal local · Ctrl+1…5 abas · Ctrl+R reconecta (só se a sessão caiu; conectada, o Ctrl+R continua
 // sendo a busca de histórico do shell) · Ctrl+Shift+R reconecta sempre.
+const fullScreenApp = (pane) => { try { return pane.term.buffer.active.type === 'alternate'; } catch { return false; } };
 function shortcutAction(e, pane) {
   if (!e.ctrlKey || e.altKey || e.metaKey) return null;
   const c = e.code;
-  if (e.shiftKey) return c === 'KeyR' ? 'reconnect' : null;
+  if (e.shiftKey) return c === 'KeyR' ? 'reconnect' : c === 'KeyF' ? 'find' : null;
+  if (c === 'KeyF') return fullScreenApp(pane) ? null : 'find'; // no vim/less o Ctrl+F é do programa (lá, use Ctrl+Shift+F)
   if (c === 'KeyL' && !MOBILE) return 'local';
   const m = /^Digit([1-5])$/.exec(c || '');
   if (m) return 'tab' + m[1];
@@ -1176,6 +1179,7 @@ function makePane({ name, protocol, hostId, adhoc }) {
   let selTimer = null;
   term.onSelectionChange(() => {
     clearTimeout(selTimer);
+    if (pane.findUntil > Date.now()) return; // seleção feita pela busca: não mexe na área de transferência
     selTimer = setTimeout(() => { if (mouseCopy() && term.hasSelection()) clipCopy(term.getSelection()); }, 150);
   });
   el.addEventListener('contextmenu', async (e) => {
@@ -1222,7 +1226,6 @@ function makeTab(pane) {
     dragTab = null; dragPane = null;
   });
   x.onclick = (e) => { e.stopPropagation(); closeTab(tab); };
-  tabEl.classList.toggle('bc', broadcast);
   tabList.push(tab);
   $('#tabs').append(tabEl);
   $('#terms').append(el);
@@ -1253,7 +1256,7 @@ function renderTab(tab) {
       head.draggable = true; // arrastar o título troca de lugar / divide / leva para outra aba
       head.addEventListener('dragstart', (e) => { dragPane = p; e.dataTransfer.setData('application/x-netdeck-pane', '1'); e.dataTransfer.effectAllowed = 'move'; });
       head.addEventListener('dragend', () => { dragPane = null; dropHint.hidden = true; });
-      const wrap = h('div', { class: 'pane' + (p === activePane ? ' active' : '') }, head, p.el);
+      const wrap = h('div', { class: 'pane' + (p === activePane ? ' active' : '') + (broadcast && p.bc ? ' bc' : '') }, head, p.el);
       p.wrap = wrap;
       return wrap;
     }
@@ -1272,6 +1275,7 @@ function renderTab(tab) {
     if (!p.opened) { p.term.open(p.el); p.opened = true; } // abre só depois de estar no DOM
   }
   updateTabLabel(tab);
+  tab.tabEl.classList.toggle('bc', broadcast && Layout.leaves(tab.root).some((p) => p.bc)); // painel arrastado leva a marca junto
 }
 
 function dragGutter(e, node, box, a, b) {
@@ -1314,6 +1318,7 @@ function markActive() {
 
 function focusPane(p) {
   activePane = p;
+  if (findPane && findPane !== p) closeFind();
   if (p.tab !== activeTab) { activate(p.tab); return; }
   markActive();
   p.term.focus();
@@ -1327,6 +1332,7 @@ function activate(tab) {
   }
   const ps = Layout.leaves(tab.root);
   if (!ps.includes(activePane)) activePane = ps[0];
+  if (findPane && findPane !== activePane) closeFind();
   markActive();
   setEmpty();
   requestAnimationFrame(() => { fitTab(tab); if (activePane) activePane.term.focus(); });
@@ -1335,42 +1341,229 @@ function activate(tab) {
 function markDead(pane) {
   pane.connected = false;
   pane.dead = true;
+  pane.deadAt = Date.now();
+  leaveBroadcast(pane);
   if (pane.tab) updateTabLabel(pane.tab);
 }
 
-async function connect(pane) {
+async function connect(pane, auto = false) { // auto: tentativa de reconexão, sem encher a tela de mensagens
   if (pane.connecting) api.close(pane.sid); // reconectar antes de a tentativa anterior terminar: desiste dela
   panes.delete(pane.sid);
   pane.sid = crypto.randomUUID(); // id novo a cada tentativa; o main usa o id que enviamos
   panes.set(pane.sid, pane);
   pane.dead = false;
   pane.connected = false;
+  pane.quiet = auto;
+  leaveBroadcast(pane);
+  if (!auto) { stopRetry(pane); pane.lastInput = Date.now(); pane.flaps = 0; }
+  pane.exitAt = 0; pane.line = null;
   updateTabLabel(pane.tab);
-  pane.term.writeln('\x1b[90mConectando a ' + pane.name + '…\x1b[0m');
+  if (!auto) pane.term.writeln('\x1b[90mConectando a ' + pane.name + '…\x1b[0m');
   try { pane.fit.fit(); } catch { /* ignora */ }
   const sid = pane.sid;
   pane.connecting = true;
   try {
-    const r = await api.open({ id: sid, hostId: pane.hostId, adhoc: pane.adhoc, cols: pane.term.cols, rows: pane.term.rows });
+    const r = await api.open({ id: sid, hostId: pane.hostId, adhoc: pane.adhoc, cols: pane.term.cols, rows: pane.term.rows, auto });
     if (r.snapshot && S) { S = r.snapshot; renderTree(); }
     if (panes.get(sid) !== pane) return; // painel fechado ou já reconectando
     pane.connecting = false;
     pane.connected = !pane.dead;
+    pane.upAt = Date.now();
+    if (auto && pane.dead && canRetry(pane)) { pane.quiet = false; retryLater(pane); return; } // abriu e caiu na hora
+    if (auto && pane.connected) { backOnline(pane); stopRetry(pane); $('#status').textContent = `${pane.name}: reconectado`; }
     api.resize(sid, pane.term.cols, pane.term.rows);
   } catch (e) {
     if (panes.get(sid) !== pane) return; // a falha é de uma tentativa antiga: não derruba a nova
     pane.connecting = false;
-    pane.term.writeln('\r\n\x1b[31mFalha: ' + errMsg(e) + '\x1b[0m');
+    pane.quiet = false;
+    const msg = errMsg(e);
     markDead(pane);
+    if (auto && canRetry(pane) && NET_ERROR.test(msg)) { retryLater(pane); return; }
+    stopRetry(pane);
+    pane.term.writeln('\r\n\x1b[31mFalha: ' + msg + '\x1b[0m');
+    if (auto) pane.term.writeln('\x1b[33m[Parei de tentar. Aperte Enter para reconectar]\x1b[0m');
   }
 }
 
+// Resposta automática do terminal a uma pergunta do equipamento (posição do cursor, tipo de terminal): não é o usuário digitando
+const AUTO_REPLY = /^\x1b(\[[?>]?[\d;]*[cRn]$|[\]P])/;
 function sendInput(pane, data) {
-  if (broadcast) {
-    for (const p of panes.values()) if (p.connected) api.input(p.sid, data);
-  } else if (pane.connected) {
-    api.input(pane.sid, data);
+  const auto = pane !== activePane || AUTO_REPLY.test(data);
+  if (!auto) noteInput(pane, data);
+  if (!pane.connected) { if (!auto && pane.dead) deadInput(pane, data); return; }
+  if (broadcast && pane.bc && !auto) { multiInput(pane, data); return; }
+  api.input(pane.sid, data);
+}
+
+// linha em que está o cursor, juntando as que o terminal quebrou; '' em programas de tela cheia
+function cursorLine(pane) {
+  try {
+    const b = pane.term.buffer.active;
+    if (b.type === 'alternate') return '';
+    let y = b.baseY + b.cursorY; let out = '';
+    for (;;) { const l = b.getLine(y); if (!l) break; out = l.translateToString(!out) + out; if (!l.isWrapped || y === 0) break; y--; }
+    return out;
+  } catch { return ''; }
+}
+
+const EXIT_CMD = /^\/?(exit|quit|logout|logoff|bye|q)$/i;
+function noteInput(pane, data) {
+  const G = window.CMD_GUIDE;
+  pane.lastInput = Date.now();
+  if (data === '\x04') { pane.exitAt = Date.now(); return; }
+  if (/[\r\n]/.test(data)) {
+    const typed = G.editLine(pane.line || G.emptyLine(), data.split(/[\r\n]/)[0]).text.trim();
+    if (EXIT_CMD.test(typed) || EXIT_CMD.test(G.commandOf(cursorLine(pane)))) pane.exitAt = Date.now(); // saiu porque quis: não reconecta sozinho
+    pane.line = G.emptyLine();
+  } else pane.line = G.editLine(pane.line || G.emptyLine(), data);
+}
+
+// ---------------------------------------------------------------- multi-exec
+const bcTargets = () => [...panes.values()].filter((p) => p.bc && p.connected);
+let bcLine = { text: '', unknown: false }; // o que foi digitado nos painéis marcados desde o último Enter
+let bcAt = 0;
+let bcHold = false; // esperando a tela ou a confirmação
+let bcQueue = [];
+
+function paintBroadcast() {
+  const n = broadcast ? [...panes.values()].filter((p) => p.bc).length : 0;
+  const b = $('#btnBroadcast');
+  b.classList.toggle('on', broadcast);
+  b.textContent = broadcast ? `Multi-exec (${n})` : 'Multi-exec';
+  for (const t of tabList) t.tabEl.classList.toggle('bc', broadcast && Layout.leaves(t.root).some((p) => p.bc));
+  for (const p of panes.values()) if (p.wrap) p.wrap.classList.toggle('bc', broadcast && !!p.bc);
+}
+function setBroadcast(list) {
+  broadcast = !!list;
+  for (const p of panes.values()) p.bc = broadcast && list.includes(p);
+  bcLine = { text: '', unknown: false }; bcQueue = [];
+  paintBroadcast();
+}
+// caiu, fechou ou reconectou: sai do multi-exec (pode estar em outro ponto, até pedindo senha)
+function leaveBroadcast(pane) {
+  if (!pane.bc) return;
+  pane.bc = false;
+  const left = bcTargets();
+  if (left.length < 2) { setBroadcast(null); toast(`${pane.name} saiu do multi-exec, que foi desligado`); return; }
+  paintBroadcast();
+  toast(`${pane.name} saiu do multi-exec`);
+}
+
+const sendAll = (list, data) => { for (const p of list) if (p.connected) api.input(p.sid, data); };
+// apaga o que ficou digitado no equipamento, como se fosse a tecla Backspace
+function eraseTyped(row, unknown) {
+  const n = Math.min(500, Math.max(row.screen.length, row.typed.length));
+  if (n && row.pane.connected) api.input(row.pane.sid, (unknown ? '\x1b[C'.repeat(n) : '') + '\x7f'.repeat(n));
+}
+
+// Uma tecla (ou texto colado) digitada em um painel marcado. O Enter só passa depois de conferir a linha.
+async function multiInput(pane, data) {
+  if (bcHold) { bcQueue.push([pane, data]); return; }
+  const G = window.CMD_GUIDE;
+  const text = data.replace(/\x1b\[20[01]~/g, '');
+  if (!/[\r\n]/.test(text)) { bcLine = G.editLine(bcLine, text); bcAt = Date.now(); sendAll(bcTargets(), data); return; }
+  const parts = text.split(/\r\n|\r|\n/);
+  const tail = parts.pop(); // depois do último Enter: ainda não executa
+  bcHold = true;
+  try {
+    const wait = 450 - (Date.now() - bcAt);
+    if (bcLine.unknown && wait > 0) await new Promise((r) => { setTimeout(r, wait); }); // seta ou Tab: espera o equipamento mostrar a linha
+    const unknown = bcLine.unknown;
+    const typed = bcLine.text.trim();
+    const rows = bcTargets().map((p) => ({ pane: p, screen: G.commandOf(cursorLine(p)), typed }));
+    const why = new Set();
+    for (const r of rows) {
+      const v = (paneVendor(r.pane) || {}).id;
+      r.line = ((r.screen || r.typed) + parts[0]).trim();
+      for (const l of [r.screen + parts[0], r.typed + parts[0], ...parts.slice(1)]) { const w = G.danger(l, v); if (w) { why.add(w); r.bad = true; } }
+    }
+    const src = rows.find((r) => r.pane === pane);
+    if (unknown && !parts[0] && src && !src.screen) why.add('não consegui ler na tela qual comando vai rodar');
+    if (why.size) {
+      const ans = await askRisky(pane, rows, parts.slice(1).filter((l) => l.trim()), [...why]);
+      if (ans !== 'all') {
+        for (const r of rows) if (!(ans === 'one' && r.pane === pane)) eraseTyped(r, unknown);
+        if (ans === 'one' && pane.connected) api.input(pane.sid, data);
+        else toast('Nada foi executado', true);
+        bcLine = G.emptyLine(); bcQueue = [];
+        return;
+      }
+    }
+    sendAll(rows.map((r) => r.pane), data);
+    bcLine = G.editLine(G.emptyLine(), tail);
+  } finally {
+    bcHold = false;
+    const q = bcQueue; bcQueue = [];
+    for (const [p, d] of q) sendInput(p, d);
   }
+}
+
+function askRisky(pane, rows, more, why) {
+  const addr = (p) => { const x = p.hostId && hostById(p.hostId); return (x && x.address) || (p.adhoc && p.adhoc.address) || ''; };
+  return dialog(`⚠ Isto vai rodar em ${rows.length} equipamentos`, [
+    h('div', {}, 'O comando ', h('b', {}, why.join('; ')), '. Confira a lista antes de continuar:'),
+    h('div', { class: 'risky-list' }, rows.map((r) => h('div', {}, h('b', {}, r.pane.name), h('span', { class: 'muted' }, ' ' + addr(r.pane)), h('code', { class: r.bad ? 'bad' : '' }, r.line || '(não deu para ler)')))),
+    ...(more.length ? [h('div', { class: 'risky-list' }, h('div', {}, `E mais ${more.length} linha(s) coladas:`, h('code', {}, more.slice(0, 12).join('\n') + (more.length > 12 ? '\n…' : ''))))] : []),
+    h('div', { class: 'muted' }, 'Ao cancelar, o texto digitado é apagado em todos.'),
+  ], [ // Cancelar vem primeiro: recebe o foco, então um Enter repetido sem querer cancela
+    { label: 'Cancelar', onClick: (c) => c('no') },
+    { label: `Só em ${pane.name}`, onClick: (c) => c('one') },
+    { label: `Enviar para os ${rows.length}`, cls: 'danger', onClick: (c) => c('all') },
+  ]);
+}
+
+async function pickBroadcast() {
+  const list = [...panes.values()].filter((p) => p.connected && p.protocol !== 'tool').sort((a, b) => tabList.indexOf(a.tab) - tabList.indexOf(b.tab));
+  if (list.length < 2) { toast('O multi-exec precisa de pelo menos 2 conexões abertas'); return; }
+  const boxes = list.map((p) => [p, h('input', { type: 'checkbox', checked: p.tab === activeTab })]);
+  const all = (v) => { for (const [, b] of boxes) b.checked = v; };
+  const chosen = await dialog('Multi-exec: quem vai receber?', [
+    h('div', { class: 'muted' }, 'O que você digitar em um dos marcados vai para todos os marcados. Os outros não recebem nada, nem as abas que você abrir depois.'),
+    h('div', { class: 'bc-list' }, boxes.map(([p, b]) => h('label', { class: 'check' }, b, h('span', { class: 'badge ' + p.protocol }, p.protocol), p.name))),
+    h('div', { class: 'seg' }, h('button', { type: 'button', onclick: () => all(true) }, 'Marcar todos'), h('button', { type: 'button', onclick: () => all(false) }, 'Desmarcar todos')),
+  ], [cancelBtn, { label: 'Ligar', cls: 'primary', onClick: (c) => {
+    const l = boxes.filter(([p, b]) => b.checked && p.connected).map(([p]) => p);
+    if (l.length < 2) throw new Error('Marque pelo menos 2');
+    c(l);
+  } }]);
+  if (!chosen) return;
+  setBroadcast(chosen);
+  if (!activePane || !activePane.bc) focusPane(chosen[0]);
+  toast(`Multi-exec ligado em ${chosen.length} equipamentos`, true);
+}
+
+// ---------------------------------------------------------------- reconectar sozinho
+const RETRY_WAIT = [5, 5, 10, 10, 15]; // segundos; depois, sempre o último
+const RETRY_LIMIT = 15 * 60 * 1000; // um switch grande leva vários minutos para voltar
+const IDLE_LIMIT = 5 * 60 * 1000;
+// só insiste quando o problema é de rede. Senha recusada nunca: insistir poderia bloquear o usuário no equipamento
+const NET_ERROR = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ENETDOWN|EPIPE|Tempo esgotado|Channel open failure/i;
+const autoReconnect = () => { try { return !MOBILE && localStorage.getItem('autoReconnect') !== '0'; } catch { return !MOBILE; } };
+const canRetry = (pane) => autoReconnect() && (pane.protocol === 'ssh' || pane.protocol === 'telnet');
+
+// a tentativa automática deu certo: troca o aviso "Tento reconectar…" por uma linha limpa
+function backOnline(pane) {
+  if (!pane.quiet) return;
+  pane.quiet = false;
+  pane.term.write('\r\x1b[K\x1b[90m[Reconectado]\x1b[0m\r\n');
+}
+function stopRetry(pane) { if (pane.retry) { clearTimeout(pane.retry.timer); pane.retry = null; } }
+function retryLater(pane) {
+  const r = pane.retry || (pane.retry = { since: Date.now(), n: 0, timer: null });
+  if (Date.now() - r.since > RETRY_LIMIT) {
+    stopRetry(pane);
+    pane.term.write('\r\x1b[K\x1b[33m[Parei de tentar depois de 15 minutos. Aperte Enter para tentar de novo]\x1b[0m\r\n');
+    return;
+  }
+  const wait = RETRY_WAIT[Math.min(r.n, RETRY_WAIT.length - 1)];
+  r.n += 1;
+  pane.term.write(`\r\x1b[K\x1b[90mTento reconectar em ${wait}s (${r.n}ª vez) · Enter tenta já · Ctrl+C para\x1b[0m`);
+  clearTimeout(r.timer);
+  r.timer = setTimeout(() => { if (panes.get(pane.sid) === pane && pane.dead) connect(pane, true); }, wait * 1000);
+}
+function deadInput(pane, data) { // tecla em uma sessão caída
+  if (data === '\x03' && pane.retry) { stopRetry(pane); pane.term.write('\r\x1b[K\x1b[33m[Parei de tentar. Aperte Enter para reconectar]\x1b[0m\r\n'); return; }
+  if (data === '\r' && Date.now() - (pane.deadAt || 0) > 1000) { pane.term.writeln(''); connect(pane); }
 }
 
 // Abre uma conexão em uma NOVA aba.
@@ -1399,6 +1592,9 @@ function splitOpen(target, side, info) {
 }
 
 function disposePane(pane) {
+  if (findPane === pane) closeFind();
+  stopRetry(pane);
+  leaveBroadcast(pane);
   api.close(pane.sid);
   panes.delete(pane.sid);
   try { pane.term.dispose(); } catch { /* ignora */ }
@@ -1496,21 +1692,29 @@ function closeAllTabs() { [...tabList].forEach(closeTab); }
 
 let lastAct = 0;
 api.on('session:data', (id, data) => {
-  const p = panes.get(id); if (p) p.term.write(data);
+  const p = panes.get(id); if (p) { backOnline(p); p.term.write(data); }
   const t = Date.now(); if (t - lastAct > 5000) { lastAct = t; resetIdle(); } // sessão com movimento conta como uso: não bloqueia o cofre
 });
 api.on('session:status', (id, msg) => {
   const p = panes.get(id);
   if (!p) return;
-  p.term.writeln('\r\n\x1b[90m[' + msg + ']\x1b[0m');
+  if (!p.quiet) p.term.writeln('\r\n\x1b[90m[' + msg + ']\x1b[0m');
   if (p === activePane) $('#status').textContent = `${p.name}: ${msg}`;
 });
 api.on('session:close', (id, reason) => {
   const p = panes.get(id);
   if (!p) return;
-  p.term.writeln('\r\n\x1b[33m[' + reason + ' — use ↻ para reconectar]\x1b[0m');
+  if (p.quiet) { markDead(p); return; } // tentativa automática que não deu certo: quem avisa é o connect()
+  const now = Date.now();
+  const was = p.connected;
+  if (was && now - (p.upAt || 0) < 30000) p.flaps = (p.flaps || 0) + 1; else p.flaps = 0; // entra e cai logo em seguida: não insiste para sempre
+  const left = now - (p.exitAt || 0) < 15000; // digitou exit/quit
+  const idle = now - (p.lastInput || 0) > IDLE_LIMIT; // provável limite de inatividade do equipamento: não fica segurando a sessão aberta
+  const retry = was && !left && !idle && p.flaps < 3 && canRetry(p);
+  p.term.writeln('\r\n\x1b[33m[' + reason + (retry ? '' : ' — aperte Enter para reconectar') + ']\x1b[0m');
   markDead(p);
   if (p === activePane) $('#status').textContent = `${p.name}: ${reason}`;
+  if (retry) retryLater(p);
 });
 
 const opensInTerminal = (x) => x.protocol !== 'rdp' && x.protocol !== 'ftp'; // RDP abre o cliente do sistema; FTP, a janela de pastas
@@ -1613,11 +1817,9 @@ $('#quick').addEventListener('submit', async (e) => {
   newTab({ name: a.address, protocol: a.protocol, adhoc: a });
 });
 
-$('#btnBroadcast').onclick = () => {
-  broadcast = !broadcast;
-  $('#btnBroadcast').classList.toggle('on', broadcast);
-  for (const t of tabList) t.tabEl.classList.toggle('bc', broadcast);
-  toast(broadcast ? 'Multi-exec LIGADO: o que você digitar vai para todos os painéis conectados' : 'Multi-exec desligado', true);
+$('#btnBroadcast').onclick = () => { // ligado: desliga na hora; desligado: escolhe quem recebe
+  if (broadcast) { setBroadcast(null); toast('Multi-exec desligado', true); return; }
+  pickBroadcast().catch((e) => toast(errMsg(e)));
 };
 
 $('#btnReconnect').onclick = () => reconnectActive();
@@ -1685,6 +1887,7 @@ window.addEventListener('keydown', (e) => {
   if (act) {
     if (act === 'local') { const b = $('#btnLocal'); if (b && b.onclick) b.onclick(); }
     else if (act === 'reconnect') reconnectActive();
+    else if (act === 'find') openFind();
     else { const t = tabList[Number(act.slice(3)) - 1]; if (t) activate(t); }
     e.preventDefault();
     return;
@@ -1705,6 +1908,68 @@ new ResizeObserver(() => scheduleFit()).observe($('#terms'));
 const termsEl = $('#terms');
 const dropHint = h('div', { class: 'drop-hint', hidden: true });
 termsEl.append(dropHint);
+
+// ---- buscar no terminal (Ctrl+F): começa do fim, onde está a saída mais recente ----
+const findInput = h('input', { type: 'text', placeholder: 'Buscar no terminal', autocomplete: 'off' });
+const findCount = h('span', { class: 'muted' });
+const findBtn = (t, title, fn) => h('button', { type: 'button', title, onmousedown: (e) => e.preventDefault(), onclick: fn }, t);
+const findBar = h('div', { class: 'findbar', hidden: true, oncontextmenu: (e) => e.stopPropagation() }, findInput, findCount,
+  findBtn('↑', 'Anterior (Enter)', () => findStep(-1)), findBtn('↓', 'Próximo (Shift+Enter)', () => findStep(1)), findBtn('✕', 'Fechar (Esc)', () => closeFind()));
+termsEl.append(findBar);
+let findPane = null;
+let findPos = null; // [linha, coluna] do resultado atual
+let findTimer = null;
+function findHits(term, text) {
+  const q = text.toLowerCase(); const hits = [];
+  const b = term.buffer.active;
+  for (let y = 0; y < b.length; y++) {
+    const start = y;
+    let line = b.getLine(y).translateToString(false);
+    while (y + 1 < b.length && b.getLine(y + 1).isWrapped) line += b.getLine(++y).translateToString(false); // a linha quebrada conta como uma só
+    line = line.toLowerCase();
+    for (let i = line.indexOf(q); i >= 0; i = line.indexOf(q, i + q.length)) hits.push([start + Math.floor(i / term.cols), i % term.cols]);
+  }
+  return hits;
+}
+function findStep(dir, fresh) {
+  const pane = findPane; const q = findInput.value;
+  if (!pane) return;
+  const { term } = pane;
+  pane.findUntil = Date.now() + 100;
+  const hits = q ? findHits(term, q) : [];
+  if (!hits.length) { findPos = null; term.clearSelection(); findCount.textContent = q ? 'nada' : ''; return; }
+  let i = hits.length - 1;
+  if (!fresh && findPos) {
+    const cmp = (a) => a[0] - findPos[0] || a[1] - findPos[1];
+    if (dir < 0) { i = hits.length - 1; while (i >= 0 && cmp(hits[i]) >= 0) i--; if (i < 0) i = hits.length - 1; } else { i = hits.findIndex((a) => cmp(a) > 0); if (i < 0) i = 0; }
+  }
+  findPos = hits[i];
+  term.select(findPos[1], findPos[0], q.length);
+  term.scrollToLine(Math.max(0, findPos[0] - Math.floor(term.rows / 2)));
+  findCount.textContent = `${i + 1}/${hits.length}`;
+}
+function openFind() {
+  if (!activePane) return;
+  findPane = activePane; findPos = null;
+  const base = termsEl.getBoundingClientRect(); const r = findPane.el.getBoundingClientRect();
+  findBar.style.top = `${r.top - base.top + 6}px`;
+  findBar.style.right = `${base.right - r.right + 18}px`;
+  findBar.hidden = false;
+  findInput.focus(); findInput.select();
+  if (findInput.value) findStep(-1, true);
+}
+function closeFind() {
+  if (!findPane) return;
+  const p = findPane; findPane = null; findBar.hidden = true;
+  p.findUntil = Date.now() + 100;
+  try { p.term.clearSelection(); } catch { /* painel fechado */ }
+  if (activePane) activePane.term.focus();
+}
+findInput.addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(() => findStep(-1, true), 150); });
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); clearTimeout(findTimer); findStep(e.shiftKey ? 1 : -1); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+});
 
 function dropInfo(e) {
   const pw = e.target && e.target.closest ? e.target.closest('.pane') : null;

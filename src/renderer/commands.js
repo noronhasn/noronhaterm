@@ -334,6 +334,61 @@
     return best;
   }
 
-  const data = { vendors: V, rows, cats: [...new Set(rows.map((x) => x.cat))], problems: PROBLEMS, varInfo: VAR_INFO, vars, fill, notes, toSend, search, detectVendor, maskToPrefix, prefixToMask, syncMask, isChecked };
+  // ---- Trava do multi-exec: o que está sendo enviado apaga, derruba ou reinicia alguma coisa? ----
+  // Tira o prompt da linha da tela e devolve só o comando. Sem prompt reconhecido, devolve a linha inteira.
+  const PROMPT = /^\s*(?:\*\s*)?(?:<[^>\s]+>|\[[^\]]+\](?:\s*[\w/ -]*>|\s*[#$])?|(?:Slot-\d+ )?[^\s#>$%]+\s?[#>$%])\s*/;
+  const commandOf = (line) => String(line || '').replace(PROMPT, '').trim();
+
+  // Acompanha o que foi digitado desde o último Enter. unknown = usou seta, Tab ou histórico: só a tela sabe a linha completa.
+  const emptyLine = () => ({ text: '', unknown: false });
+  function editLine(state, data) {
+    let { text, unknown } = state;
+    const plain = String(data).replace(/\x1b(?:\[[\d;?]*[ -/]*[@-~]|O.|.)?/g, () => { unknown = true; return ''; });
+    for (const c of plain) {
+      if (c === '\x7f' || c === '\b') text = text.slice(0, -1);
+      else if (c === '\x15' || c === '\x18') text = ''; // Ctrl+U / Ctrl+X apagam a linha
+      else if (c === '\x17') text = text.replace(/\S+\s*$/, '');
+      else if (c === '\x03') { text = ''; unknown = false; }
+      else if (c < ' ') unknown = true; // Tab completa, Ctrl+P volta no histórico...
+      else text += c;
+    }
+    return { text, unknown };
+  }
+
+  const SAFE = [
+    /^(sho\w*|disp\w*|dis|ping|tra\w*|more|cat|less|tail|grep|help|exit|quit|end|return|mon\w*)\b/i, // consulta
+    /^sh\s/i, // "sh" sozinho, dentro da interface do Cisco, é shutdown
+    /^(desc\w*|remark|comment|banner|alias|#|!)/i,
+    /^(no|und?o?)\s+(shu\w*$|deb\w*|t(er\w*)?\s)/i, // ligar porta, desligar debug
+    /\bprint\b/i, // consulta do MikroTik
+  ];
+  const RISKY = [
+    [/^(no|und?o?)\s+\S/i, 'remove ou desfaz configuração'],
+    [/^(del\w*|era\w*|format|rm|rmdir|dd|mkfs\S*|unc\w*|uns\w*|purge|wr\w*\s+er\w*)(\s|$)/i, 'apaga configuração ou arquivos'],
+    [/^(shu\w*|sh)(\s|$)/i, 'desliga a interface ou o equipamento'],
+    [/^(rel\w*|reb\w*|powero\w*|halt|init\s+[06])(\s|$)/i, 'reinicia ou desliga o equipamento'],
+    [/^req\w*\s+sys\w*\s+(reb|hal|pow|zer|soft)/i, 'reinicia, apaga ou atualiza o equipamento'],
+    [/^(res\w*|cle\w*)\s+(?!count|log|scr|lin)\S/i, 'zera dados ou derruba sessões'],
+    [/^(roll\w*|def\w*\s+int\w*|loa\w*\s+(ov|rep|fac|upd)\w*|conf\w*\s+(rep|ov)\w*)/i, 'troca a configuração atual'],
+    [/\ball\w*\s+vl\w*\s+(\d|none)/i, 'troca a lista inteira de VLANs do tronco (faltou o "add")'],
+    [/\bset\s+\[\s*find\s*\]/i, 'altera todos os itens da lista'],
+    [/(^|[\s/])rem(o(ve?)?)?(\s|$)/i, 'remove itens'],
+    [/\bdisa\w*(\s|$)|\bdisabled=yes|(^|[\s/])(shutdown|reboot|reset-configuration)(\s|$)/i, 'desliga ou reinicia alguma coisa'],
+    [/^(systemctl|service)\b.*\b(stop|restart|disable)\b/i, 'para um serviço'],
+  ];
+  // Devolve o motivo ("remove ou desfaz configuração") ou '' quando não há risco conhecido.
+  function danger(line, vendor) {
+    for (const part of String(line || '').split(/;|&&/)) {
+      const c = part.trim().replace(/^((sudo|do|run)\s+)+/i, '');
+      if (!c) continue;
+      if (vendor === 'extreme' && /^dis\w*\s/i.test(c)) return 'desliga alguma coisa'; // no EXOS "dis" é disable, não display
+      if (SAFE.some((re) => re.test(c))) continue;
+      const hit = RISKY.find(([re]) => re.test(c));
+      if (hit) return hit[1];
+    }
+    return '';
+  }
+
+  const data = { vendors: V, rows, cats: [...new Set(rows.map((x) => x.cat))], problems: PROBLEMS, varInfo: VAR_INFO, vars, fill, notes, toSend, search, detectVendor, maskToPrefix, prefixToMask, syncMask, isChecked, commandOf, emptyLine, editLine, danger };
   if (typeof module !== 'undefined' && module.exports) module.exports = data; else root.CMD_GUIDE = data;
 })(typeof window !== 'undefined' ? window : globalThis);
