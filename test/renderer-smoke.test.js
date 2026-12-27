@@ -465,7 +465,7 @@ test('reconexão: insiste quando a rede cai, para em erro de senha, e não volta
   timers.shift()(); await tick();
   assert.equal(timers.length, 0, 'senha recusada: para, para não bloquear o usuário');
   t.ctx.api.open = okOpen;
-  await new Promise((r) => real(r, 1050));
+  await new Promise((r) => setTimeout(r, 1050)); // relógio do teste: o do renderer não segura o processo aberto
   t.terms[0].type('\r'); await tick();
   assert.equal(t.log.open.length, 4, 'Enter reconecta'); assert.equal(t.log.open[3].auto, false);
   t.terms[0].type('exit'); t.terms[0].type('\r'); close();
